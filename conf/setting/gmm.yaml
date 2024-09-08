@@ -1,0 +1,27 @@
+# @package _global_
+
+# Source: https://github.com/facebookresearch/generalized-schrodinger-bridge-matching/blob/main/configs/experiment/gmm.yaml
+
+setting_name: gmm
+cost_name: gmm
+dim: 2
+
+# data 
+dataset:
+  load_data: False
+  data_name: gmm
+  mu_0: [[4., 0.], [0., 4.], [-4., 0.,], [0., -4.]]
+  mu_1: [[16, 0], [11.31, 11.31], [0, 16,], [-11.31, 11.31], [-16, 0], [-11.31, -11.31], [0, -16], [11.31, -11.31]]
+  var_0: 1.0
+  var_1: 1.0
+  dataset_size: 8192
+  test_dataset_size: 2048
+
+# cost
+crowd_navig_cost:
+  obs: 1500.  # obstacle cost
+  ent: 5.     # entropy interaction cost
+  cgst: 0.   # congestion interaction cost
+
+plot:
+  lim: 18 # x in [-lim, lim], y in [-lim, lim]

@@ -1,0 +1,24 @@
+# @package _global_
+
+# Following https://github.com/facebookresearch/generalized-schrodinger-bridge-matching
+
+cond_path: gaussian_spline
+
+spline:
+  vi_loss: ours # ours, gsbm
+
+  ## spline parameterization
+  N_mean: 15  # number of control points for mean spline
+  N_std: 30   # number of control points for std spline
+
+  ## spline optimization
+  optim: adam                     # adam or sgd
+  T: 100                          # number of timesteps sampled on (0,T)
+  N: 4                            # number of trajs per couplings
+  nitr: 100                       # number of optimization steps
+  nitr_first_it: 100              # number of optimization steps for first iteration
+  lr_mean: 0.1                    # lr of mean spline
+  lr_gamma: 0.1                   # lr of gamma spline
+  momentum: 0.0                   # mSGD
+
+

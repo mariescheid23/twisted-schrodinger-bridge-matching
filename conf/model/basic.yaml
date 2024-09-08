@@ -1,0 +1,8 @@
+# @package _global_
+
+Model: Basic
+model: 
+    hidden_dim: 128
+    num_hidden_layers: 2
+    time_embed_dim: 128
+    activate_final: False

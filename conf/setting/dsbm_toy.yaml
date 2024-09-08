@@ -1,0 +1,21 @@
+# @package _global_
+
+# Original gaussian experiment from https://github.com/yuyang-shi/dsbm-pytorch
+
+setting_name: dsbm_toy
+cost_name: zero
+dim: 2
+
+# data 
+dataset:
+  load_data: False
+  data_name: gaussian
+  mu_0: [-5., -5.]
+  mu_1: [5., 5.]
+  var_0: 0.5
+  var_1: 0.5
+  dataset_size: 8192
+  test_dataset_size: 2048
+
+plot:
+  lim: 10 # x in [-lim, lim], y in [-lim, lim]

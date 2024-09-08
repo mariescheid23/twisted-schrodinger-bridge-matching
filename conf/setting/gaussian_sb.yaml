@@ -1,0 +1,35 @@
+# @package _global_
+
+setting_name: gaussian_sb
+cost_name: quadratic
+dim: 2
+
+# data 
+dataset:
+  load_data: False
+  data_name: gaussian # only gaussian here
+  mu_0: [-7, 0]
+  mu_1: [7, 0]
+  var_0: 0.2
+  var_1: 0.5
+  dataset_size: 8192
+  test_dataset_size: 2048
+
+# cost
+quad_cost:
+  compute_ground_truth: True
+  y_times: [0.4]                # only 1 cost time (>0 and <T)
+  cost_std: 0.2
+  sample_cfg:
+    setting: default
+    y_types: [gaussian]          # only gaussian here
+    y_centers: [ [ -8,10 ] ]     # center of prior samples
+    y_vars: [ 0.5 ]              # var of prior samples
+    y_nbs: [100]                 # nb of prior samples
+    seed: ${seed}
+
+plot:
+  lim_x_up: 10
+  lim_x_down: -15
+  lim_y_up: 15
+  lim_y_down: -5

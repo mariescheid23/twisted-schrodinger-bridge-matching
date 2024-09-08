@@ -1,0 +1,27 @@
+# @package _global_
+
+# Source: https://github.com/facebookresearch/generalized-schrodinger-bridge-matching/blob/main/configs/experiment/vneck.yaml
+
+setting_name: drunken_spider
+cost_name: drunken_spider
+dim: 2
+
+# data 
+dataset:
+  load_data: False
+  data_name: gaussian
+  mu_0: [-12, 0]
+  mu_1: [12, 0]
+  var_0: 0.5
+  var_1: 0.5
+  dataset_size: 8192
+  test_dataset_size: 2048
+
+# cost
+crowd_navig_cost:
+  obs: 1500.  # obstacle cost
+  ent: 0.     # entropy interaction cost
+  cgst: 0.   # congestion interaction cost
+
+plot:
+  lim: 15 # x in [-lim, lim], y in [-lim, lim]

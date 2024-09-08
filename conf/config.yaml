@@ -1,0 +1,87 @@
+# @package _global_
+
+defaults:
+  - _self_
+  # - launcher: slurm_gpu
+  - job
+  - model: basic
+  - setting: stunnel # dsbm_toy, stunnel, vneck, gmm, drunken_spider, gaussian_generalized, gaussian_sb
+  - cond_path: gaussian_spline # gaussian_spline, mcmc
+  # - override hydra/launcher: submitit_slurm
+
+name: ${setting_name}
+run: 0
+seed: 42
+use_default_wandb_name: False
+wandb_id: null # leave as null for wandb to assign this
+
+## Logging
+LOGGER: CSV  # Wandb
+CSV_log_dir: ./
+log_stride: 100               # every ... out of inner_iters, log the metric
+test_stride: 1000             # every ... out of inner_iters, save ckpt & do test_metrics
+cache_batch_size: 1024        # batch size to reload the cache dataset
+cache_npar: 8192              # full size of the cache dataset
+num_repeat_data: 1
+cache_refresh_stride: ${inner_iters}
+
+## Test setting
+test_batch_size: 512
+test_num_steps: 1000 # = NFE
+log_num_times: 100   # nb of timesteps to be saved for test loss computation (>1 and <= test_num_steps+1)
+
+## Plot setting
+plot_npar: 256     # nb of particles to be plotted
+plot_num_times: 50 # nb of timesteps to be used for plot (>1 and <= log_num_times)
+make_gif: True
+plot_boundary: True
+
+## Paths
+paths:
+  experiments_dir_name: experiments
+  data_dir_name: data
+
+## Checkpoints
+checkpoint_dir: './checkpoints/'
+start_from_checkpoint: False
+# if start_from_checkpoint=True, options below are active
+
+checkpoint_it: 1    # IMF iteration where to resume (>=1 and >= outer_iters)
+checkpoint_pass: b  # b or f: training direction to start with
+checkpoint_iter: 1  # SGD iteration to resume (>=1 and <= inner_iters)
+checkpoint_f: ${checkpoint_dir}/
+checkpoint_b: ${checkpoint_dir}/
+optimizer_checkpoint_f: ${checkpoint_dir}/
+optimizer_checkpoint_b: ${checkpoint_dir}/
+
+## Device
+device: cpu # cuda
+num_workers: 0 # 2,4
+pin_memory: False
+
+## SB setting
+T: 2.
+eps: 1e-5  # threshold for time boundaries
+sigma: 1.
+scale_cost_by_sigma: False
+# if True, the objective function is int_0^T E[0.5*||u_t(X_t)||^2 + \sigma^2 V_t(X_t)]
+# if False, the objective function is int_0^T E[0.5*||u_t(X_t)||^2 + V_t(X_t)]
+
+## IMF setting
+outer_iters: 10 # 1 outer iteration = f and b
+fb_sequence: [ 'b','f' ]
+first_coupling: ind # no other option for TSBM
+
+## Markovian projection setting
+train_num_steps: 100      # size of SDE discretization
+batch_size: 128
+inner_iters: 2 # 1000    # nb of SGD iterations
+sbm_lr: 3e-4
+use_prev_net: True
+grad_clipping: False
+grad_clip: 1.0
+loss_scale: True
+
+
+
+

@@ -1,0 +1,160 @@
+import torch
+import hydra
+from omegaconf import OmegaConf
+from ..models import *
+from ..data.utils import Gaussian, GaussianMixture
+from ..state_cost import ZeroStateCost, CrowdNavStateCost, QuadraticStateCost
+from .plotters import *
+from torch.utils.data import TensorDataset
+import os
+from .logger import CSVLogger, WandbLogger, Logger
+
+
+def worker_init_fn(worker_id):
+    np.random.seed(worker_id)
+    torch.manual_seed(worker_id)
+    torch.cuda.manual_seed_all(worker_id)
+
+
+def get_plotter(runner, args):
+    state_cost_tag = getattr(args, COST_NAME)
+    if state_cost_tag in [ZERO, GMM, STUNNEL, VNECK, DRUNKEN_SPIDER]:
+        return AllTimeStateCostPlotter(runner, args)
+    elif state_cost_tag == QUADRATIC:
+        if args.quad_cost.compute_ground_truth:
+            return GaussianSBPlotter(runner, args)
+        else:
+            return SparseTimeStateCostPlotter(runner, args)
+
+
+# State cost
+# --------------------------------------------------------------------------------
+COST_NAME = 'cost_name'
+ZERO = 'zero'
+GMM = 'gmm'
+STUNNEL = 'stunnel'
+VNECK = 'vneck'
+DRUNKEN_SPIDER = 'drunken_spider'
+QUADRATIC = 'quadratic'
+
+
+def get_state_cost(args):
+    state_cost_tag = getattr(args, COST_NAME)
+    if state_cost_tag == ZERO:
+        V = ZeroStateCost()
+    elif state_cost_tag == QUADRATIC:
+        V = QuadraticStateCost(dim=args.dim,
+                               t_final=args.T,
+                               cost_std=args.quad_cost.cost_std,
+                               y_times=args.quad_cost.y_times,
+                               device=args.device,
+                               sample_cfg=args.quad_cost.sample_cfg
+                               )
+    elif state_cost_tag in [GMM, STUNNEL, VNECK, DRUNKEN_SPIDER]:
+        V = CrowdNavStateCost(name=state_cost_tag,
+                              obs=args.crowd_navig_cost.obs,
+                              ent=args.crowd_navig_cost.ent,
+                              cgst=args.crowd_navig_cost.cgst)
+    return V
+
+
+# Model
+# --------------------------------------------------------------------------------
+
+MODEL = 'Model'
+BASIC_MLP = 'Basic'
+
+
+def get_model(args):
+    model_tag = getattr(args, MODEL)
+
+    if model_tag == BASIC_MLP:
+        net = ScoreNetwork(data_dim=args.dim,
+                           hidden_dim=args.model.hidden_dim,
+                           num_hidden_layers=args.model.num_hidden_layers,
+                           time_embed_dim=args.model.time_embed_dim,
+                           activate_final=args.model.activate_final)
+
+    return net
+
+
+# Optimizer
+# --------------------------------------------------------------------------------
+
+def get_optimizer(net, args):
+    lr = args.sbm_lr
+    return torch.optim.Adam(net.parameters(), lr=lr)
+
+
+# Dataset
+# --------------------------------------------------------------------------------
+
+DATASET = 'data_name'
+DATASET_GAUSSIAN = 'gaussian'
+DATASET_GMM = 'gmm'
+
+
+def get_train_and_test_datasets(args):
+    dataset_tag = getattr(args.dataset, DATASET)
+
+    load_data = args.dataset.load_data
+    data_dir = hydra.utils.to_absolute_path(args.paths.data_dir_name)
+
+    # GAUSSIAN/GAUSSIAN MIXTURE DATASET
+    if dataset_tag in [DATASET_GAUSSIAN, DATASET_GMM]:
+        Distr = Gaussian if dataset_tag == DATASET_GAUSSIAN else GaussianMixture
+
+        generator = torch.Generator()
+        generator.manual_seed(args.seed)
+        p0 = Distr(args.dataset.mu_0, args.dataset.var_0, device=args.device, generator=generator)
+        x0 = p0(args.dataset.dataset_size + args.dataset.test_dataset_size)
+        init_ds = TensorDataset(x0[:args.dataset.dataset_size])
+        test_init_ds = TensorDataset(x0[args.dataset.dataset_size:])
+
+        generator = torch.Generator()
+        generator.manual_seed(args.seed + 1)
+        p1 = Distr(args.dataset.mu_1, args.dataset.var_1, device=args.device, generator=generator)
+        x1 = p1(args.dataset.dataset_size + args.dataset.test_dataset_size)
+        final_ds = TensorDataset(x1[:args.dataset.dataset_size])
+        test_final_ds = TensorDataset(x1[args.dataset.dataset_size:])
+
+        test_init_size, test_final_size = args.dataset.test_dataset_size, args.dataset.test_dataset_size
+
+    return init_ds, final_ds, test_init_ds, test_init_size, test_final_ds, test_final_size
+
+
+# Logger
+# --------------------------------------------------------------------------------
+
+LOGGER = 'LOGGER'
+CSV_TAG = 'CSV'
+WANDB_TAG = 'Wandb'
+NOLOG_TAG = 'NONE'
+
+
+def get_logger(args, name):
+    logger_tag = getattr(args, LOGGER)
+
+    if logger_tag == CSV_TAG:
+        kwargs = {'save_dir': args.CSV_log_dir, 'name': name, 'flush_logs_every_n_steps': 1}
+        return CSVLogger(**kwargs)
+
+    if logger_tag == WANDB_TAG:
+        log_dir = os.getcwd()
+        if not args.use_default_wandb_name:
+            run_name = os.path.normpath(os.path.relpath(log_dir, os.path.join(
+                hydra.utils.to_absolute_path(args.paths.experiments_dir_name), args.name))).replace("\\", "/")
+        else:
+            run_name = None
+        data_tag = args.data.dataset
+        config = OmegaConf.to_container(args, resolve=True)
+
+        wandb_entity = os.environ['WANDB_ENTITY']
+        assert len(wandb_entity) > 0, "WANDB_ENTITY not set"
+
+        kwargs = {'name': run_name, 'project': 'tsbm_' + args.name, 'prefix': name, 'entity': wandb_entity,
+                  'tags': [data_tag], 'config': config, 'id': str(args.wandb_id) if args.wandb_id is not None else None}
+        return WandbLogger(**kwargs)
+
+    if logger_tag == NOLOG_TAG:
+        return Logger()

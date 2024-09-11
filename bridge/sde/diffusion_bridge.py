@@ -111,7 +111,7 @@ class Twisted_BM_Spline(Twisted_BM):
         gpath.eval()
         if self.vi_loss == 'ours':
             z_s_inp = z_s.detach().requires_grad_()
-            cost_eval = self.V(xt=z_s_inp, t=s.squeeze(-1), mask=mask_s_t, gpath=gpath, batch_option=True)
+            cost_eval = self.V(xt=z_s_inp, t=s.squeeze(-1), mask=mask_s_t, gpath=gpath, imf_train=True)
             cost_eval.backward(torch.ones_like(z_s_inp[:, 0]))
             grad_cost = z_s_inp.grad
             with torch.no_grad():

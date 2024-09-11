@@ -106,14 +106,14 @@ def get_train_and_test_datasets(args):
 
         generator = torch.Generator()
         generator.manual_seed(args.seed)
-        p0 = Distr(args.dataset.mu_0, args.dataset.var_0, device=args.device, generator=generator)
+        p0 = Distr(args.dataset.mu_0, args.dataset.var_0, device='cpu', generator=generator)
         x0 = p0(args.dataset.dataset_size + args.dataset.test_dataset_size)
         init_ds = TensorDataset(x0[:args.dataset.dataset_size])
         test_init_ds = TensorDataset(x0[args.dataset.dataset_size:])
 
         generator = torch.Generator()
         generator.manual_seed(args.seed + 1)
-        p1 = Distr(args.dataset.mu_1, args.dataset.var_1, device=args.device, generator=generator)
+        p1 = Distr(args.dataset.mu_1, args.dataset.var_1, device='cpu', generator=generator)
         x1 = p1(args.dataset.dataset_size + args.dataset.test_dataset_size)
         final_ds = TensorDataset(x1[:args.dataset.dataset_size])
         test_final_ds = TensorDataset(x1[args.dataset.dataset_size:])

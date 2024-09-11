@@ -17,6 +17,9 @@ dataset:
 
 # cost
 quad_cost:
+  att: 1.                       # attraction cost : fix to 1.
+  ent: 0.                       # entropy cost: fix to 0.
+  cgst: 0.                      # congestion cost: fix to 0.
   compute_ground_truth: True
   y_times: [0.4]                # only 1 cost time (>0 and <T)
   cost_std: 0.2

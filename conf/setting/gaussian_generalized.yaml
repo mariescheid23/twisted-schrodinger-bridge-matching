@@ -17,6 +17,9 @@ dataset:
 
 # cost
 quad_cost:
+  att: 10.                                      # attraction cost
+  ent: 0.                                      # entropy cost
+  cgst: 1.                                     # congestion cost
   compute_ground_truth: False                  # True only in the Gaussian SB setting
   y_times: [ 0.4, 0.7 ]                        # cost times (>0 and <T)
   cost_std: 0.2

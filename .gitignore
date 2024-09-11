@@ -143,3 +143,5 @@ bridge.sif
 sylabs-token
 
 trash.py
+
+.DS_Store

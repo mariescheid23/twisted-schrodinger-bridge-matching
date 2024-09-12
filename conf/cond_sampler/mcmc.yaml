@@ -1,6 +1,6 @@
 # @package _global_
 
-cond_path: mcmc
+cond_sampler_name: mcmc
 
 mcmc:
 

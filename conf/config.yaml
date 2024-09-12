@@ -6,7 +6,7 @@ defaults:
   - job
   - model: basic
   - setting: gaussian_generalized # dsbm_toy, stunnel, vneck, gmm, drunken_spider, gaussian_generalized, gaussian_sb
-  - cond_path: gaussian_spline # gaussian_spline, mcmc
+  - cond_sampler: spline # spline, mcmc
   # - override hydra/launcher: submitit_slurm
 
 name: ${setting_name}

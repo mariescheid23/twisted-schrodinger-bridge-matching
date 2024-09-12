@@ -466,8 +466,8 @@ class GaussianSBPlotter(SparseTimeStateCostPlotter):
 
         # plotting the ground truth
         print('Plotting ground truth...')
-        self.plot_ground_truth('f')
-        self.plot_ground_truth('b')
+        #self.plot_ground_truth('f')
+        #self.plot_ground_truth('b')
         print('Plotting ground truth: DONE')
 
     def compute_path_metrics(self, all_x, all_pred, ts):

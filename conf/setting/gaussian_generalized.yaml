@@ -17,13 +17,13 @@ dataset:
 
 # cost
 quad_cost:
-  att: 10.                                      # attraction cost
-  ent: 0.                                      # entropy cost
-  cgst: 1.                                     # congestion cost
+  attr: 10.                                      # attraction cost
+  ent: 2.                                      # entropy cost
+  cgst: 0.                                     # congestion cost
   compute_ground_truth: False                  # True only in the Gaussian SB setting
   y_times: [ 0.4, 0.7 ]                        # cost times (>0 and <T)
   cost_std: 0.2
-  sample_cfg:                                  # prior sample config
+  y_cfg:                                       # prior sample config
     setting: default
     y_types: [gmm, gaussian]                    # gaussian,gmm
     y_centers: [[[-3,5], [-3,0]], [3,-5]]       # centers of prior samples

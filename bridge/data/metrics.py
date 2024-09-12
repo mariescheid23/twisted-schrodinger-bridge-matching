@@ -19,6 +19,7 @@ def average_all_metrics(list_metric_dict):
     return list_metric_dict
 
 
+@torch.no_grad()
 def compute_distance_boundary_metrics(x_sample, x_target, target):
     """
     - x_sample: (B_1, D)
@@ -42,6 +43,7 @@ def compute_distance_boundary_metrics(x_sample, x_target, target):
     return metrics
 
 
+@torch.no_grad()
 def compute_kl_path_metric(all_x, all_pred, ts, sigma, state_cost, scale_cost_by_sigma):
     """ Designed for continuous time state cost functions.
 
@@ -55,7 +57,7 @@ def compute_kl_path_metric(all_x, all_pred, ts, sigma, state_cost, scale_cost_by
 
     scale_s = sigma ** 2 if scale_cost_by_sigma else 1.0
     cost_c = 0.5 * (all_pred ** 2).sum(dim=-1)
-    cost_s = scale_s * state_cost(all_x, ts)
+    cost_s = scale_s * state_cost(all_x.unsqueeze(1), ts).squeeze(1)
     assert cost_c.shape == cost_s.shape == (B, T)
 
     metrics = dict()
@@ -65,6 +67,7 @@ def compute_kl_path_metric(all_x, all_pred, ts, sigma, state_cost, scale_cost_by
     return metrics
 
 
+@torch.no_grad()
 def compute_kl_path_metric_discrete(all_x, all_pred, ts, sigma, state_cost, scale_cost_by_sigma):
     """Designed for discrete time state cost functions.
 
@@ -90,7 +93,8 @@ def compute_kl_path_metric_discrete(all_x, all_pred, ts, sigma, state_cost, scal
     cost_c = 0.5 * (all_pred ** 2).sum(dim=-1)
     assert cost_c.shape == (B, T)
     # all cost times are visited exactly once
-    cost_s = scale_s * state_cost(x_eval, torch.arange(K), mask=torch.ones((K,), dtype=torch.bool).to(ts.device))
+    cost_s = scale_s * state_cost(x_eval.unsqueeze(1), torch.arange(K), mask=torch.ones((K,), dtype=torch.bool).to(ts))
+    cost_s = cost_s.squeeze(1)
     assert cost_s.shape == (B, K)
 
     metrics = dict()
@@ -100,6 +104,7 @@ def compute_kl_path_metric_discrete(all_x, all_pred, ts, sigma, state_cost, scal
     return metrics
 
 
+@torch.no_grad()
 def compute_gaussian_kl_metric(sample_means, sample_vars, true_means, true_vars, ts):
     """
     - sample_means: (T, D) -> estimated means

@@ -2,7 +2,7 @@
 
 # Following https://github.com/facebookresearch/generalized-schrodinger-bridge-matching
 
-cond_path: gaussian_spline
+cond_sampler_name: spline
 
 spline:
   vi_loss: ours # ours, gsbm

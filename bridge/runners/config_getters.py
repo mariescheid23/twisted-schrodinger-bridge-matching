@@ -43,15 +43,20 @@ def get_state_cost(args):
     if state_cost_tag == ZERO:
         V = ZeroStateCost()
     elif state_cost_tag == QUADRATIC:
-        V = QuadraticStateCost(dim=args.dim,
+        V = QuadraticStateCost(cond_sampler_name=args.cond_sampler_name,
+                               dim=args.dim,
                                t_final=args.T,
                                cost_std=args.quad_cost.cost_std,
                                y_times=args.quad_cost.y_times,
                                device=args.device,
-                               sample_cfg=args.quad_cost.sample_cfg
+                               y_cfg=args.quad_cost.y_cfg,
+                               attr=args.quad_cost.attr,
+                               ent=args.quad_cost.ent,
+                               cgst=args.quad_cost.cgst
                                )
     elif state_cost_tag in [GMM, STUNNEL, VNECK, DRUNKEN_SPIDER]:
-        V = CrowdNavStateCost(name=state_cost_tag,
+        V = CrowdNavStateCost(cond_sampler_name=args.cond_sampler_name,
+                              cost_name=state_cost_tag,
                               obs=args.crowd_navig_cost.obs,
                               ent=args.crowd_navig_cost.ent,
                               cgst=args.crowd_navig_cost.cgst)

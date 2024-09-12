@@ -304,7 +304,7 @@ def build_loss_fn(gpath, sigma, V, scale_cost_by_sigma, discrete_setting=None):
             assert t.shape == (T,) and ut.shape == (B, N, T, D)
 
             scale_s = sigma ** 2 if scale_cost_by_sigma > 0 else 1.0
-            cost_s = scale_s * V(xt, t, gpath=gpath).view(B, N, T)
+            cost_s = scale_s * V(xt, t, cond_sampler=gpath).view(B, N, T)
             cost_c = 0.5 * (ut ** 2).sum(dim=-1)
             assert cost_s.shape == cost_c.shape == (B, N, T)
             return (cost_s + cost_c).mean()
@@ -317,7 +317,7 @@ def build_loss_fn(gpath, sigma, V, scale_cost_by_sigma, discrete_setting=None):
             # all cost times are visited exactly once
             index_s = torch.arange(V.K)
             mask_s = torch.ones((V.K,), dtype=torch.bool).to(s.device)
-            cost_s = scale_s * V(xs, index_s, mask=mask_s, gpath=gpath).view(B, N, V.K).sum(dim=-1)
+            cost_s = scale_s * V(xs, index_s, mask=mask_s, cond_sampler=gpath).view(B, N, V.K).sum(dim=-1)
             cost_c = 0.5 * (ut ** 2).sum(dim=-1).mean(dim=-1)
             assert cost_s.shape == cost_c.shape == (B, N)
             return (cost_s + cost_c).mean()

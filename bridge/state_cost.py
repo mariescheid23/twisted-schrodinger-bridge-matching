@@ -3,15 +3,18 @@ import torch.nn.functional as F
 from torch.distributions import Normal, Independent
 from .data.utils import Gaussian, GaussianMixture
 
-
 # Inspired by https://github.com/facebookresearch/generalized-schrodinger-bridge-matching/blob/main/gsbm/state_cost.py
+
+SPLINE_SAMPLER = 'spline'
+MCMC_SAMPLER = 'mcmc'
+
 
 # ------------------------------ Zero State Cost ---------------------------------------
 class ZeroStateCost(torch.nn.Module):
     def __init__(self):
         super().__init__()
 
-    def forward(self, xt, t, mask=None, gpath=None, imf_train=False):
+    def forward(self, xt, t, mask=None, cond_sampler=None, imf_train=False):
         """
         xt: (*, T, D)
         t: (T,)
@@ -27,11 +30,16 @@ class ZeroStateCost(torch.nn.Module):
 # ------------------------------ Quadratic State Cost ---------------------------------------
 
 class QuadraticStateCost(torch.nn.Module):
-    def __init__(self, dim, t_final, cost_std, y_times, device, sample_cfg, attr=1.0, ent=0., cgst=0.):
+    def __init__(self, cond_sampler_name, dim, t_final, cost_std, y_times, device, y_cfg, attr=1.0, ent=0., cgst=0.):
         super().__init__()
         """Mean square attraction cost given prior samples.
         
+        - attr: float. Reweighting of the attraction cost.
+        - ent: float. Reweighting of the entropy cost.
+        - cgst: float. Reweighting of the congestion cost.
         By default: combined with Gaussian/GMM samples."""
+        self.cond_sampler_name = cond_sampler_name
+
         self.attr = attr
         self.ent = ent
         self.cgst = cgst
@@ -43,13 +51,13 @@ class QuadraticStateCost(torch.nn.Module):
         self.device = device
 
         self.K = len(y_times)  # nb of cost times
-        self.y_times = torch.tensor(y_times).float().to(self.device)  # fixed cost times (K,)
-        self.y_list = []  # list of y samples per cost time -> to be filled on cpu
+        self.y_times = torch.tensor(y_times).float().to(self.device)  # fixed cost times -> (K,)
+        self.y_list = []  # list of y samples per cost time -> to be filled on cpu...
 
         # building Gaussian/GMM samples: DEFAULT setting
-        assert sample_cfg['setting'] == 'default', 'The quadratic cost only works with Gaussian samples.'
-        self.build_gaussian_samples(sample_cfg['y_types'], sample_cfg['y_centers'], sample_cfg['y_vars'],
-                                    sample_cfg['y_nbs'], sample_cfg['seed'])
+        assert y_cfg['setting'] == 'default', 'The quadratic cost only works with Gaussian samples.'
+        self.build_gaussian_samples(y_cfg['y_types'], y_cfg['y_centers'], y_cfg['y_vars'],
+                                    y_cfg['y_nbs'], y_cfg['seed'])
 
         # saving useful quantities on device
         self.mean_y, self.mean_sq_norm_y = self.get_mean_y_and_mean_sq_norm_y()
@@ -99,7 +107,7 @@ class QuadraticStateCost(torch.nn.Module):
         cost *= mask  # (*, T)
         return cost
 
-    def forward(self, xt, t, mask, gpath=None, imf_train=False):
+    def forward(self, xt, t, mask, cond_sampler=None, imf_train=False):
         """
         xt: (*, T, D)
         t: (T,)
@@ -112,18 +120,19 @@ class QuadraticStateCost(torch.nn.Module):
 
         V = self.attr * self.attraction_cost(xt, t, mask)
 
-        eval_cost_times = self.y_times[t]  # (T,)
+        cost_times = self.y_times[t]  # (T,)
 
         if imf_train:
             # used in Markovian projection training
-            if self.ent > 0 and gpath is not None:
-                V = V + self.ent * batch_entropy_cost(xt, eval_cost_times, gpath) * mask
-            elif self.cgst > 0 and gpath is not None:
-                V = V + self.cgst * batch_congestion_cost(xt, eval_cost_times, gpath) * mask
-        else:
-            # used in general loss evaluation or Gaussian path training
+            assert cond_sampler is not None, 'The conditional sampler is required for interaction cost estimations.'
             if self.ent > 0:
-                V = V + self.ent * entropy_cost(xt, eval_cost_times, gpath) * mask
+                V = V + self.ent * batch_entropy_cost(xt, cost_times, cond_sampler, self.cond_sampler_name) * mask
+            elif self.cgst > 0:
+                V = V + self.cgst * batch_congestion_cost(xt, cost_times, cond_sampler, self.cond_sampler_name) * mask
+        else:
+            # used in KL loss evaluation or conditional sampler fitting
+            if self.ent > 0:
+                V = V + self.ent * entropy_cost(xt, cost_times, cond_sampler, self.cond_sampler_name) * mask
             elif self.cgst > 0:
                 V = V + self.cgst * congestion_cost(xt) * mask
 
@@ -134,19 +143,21 @@ class QuadraticStateCost(torch.nn.Module):
 # ------------------------------ Navigation State Cost ---------------------------------------
 
 class CrowdNavStateCost(torch.nn.Module):
-    def __init__(self, name, obs=1500., ent=0., cgst=0):
+    def __init__(self, cond_sampler_name, cost_name, obs=1500., ent=0., cgst=0):
         """State cost for navigation.
 
         - obs: float. Reweighting of the obstacle cost.
         - ent: float. Reweighting of the entropy cost.
         - cgst: float. Reweighting of the congestion cost."""
         super().__init__()
+
+        self.cond_sampler_name = cond_sampler_name
         self.obs = obs
         self.ent = ent
         self.cgst = cgst
-        self.obstacle_cost = build_obstacle_cost(name)
+        self.obstacle_cost = build_obstacle_cost(cost_name)
 
-    def forward(self, xt, t, mask=None, gpath=None, imf_train=False):
+    def forward(self, xt, t, mask=None, cond_sampler=None, imf_train=False):
         """
         xt: (*, T, D)
         t: (T,)
@@ -161,14 +172,15 @@ class CrowdNavStateCost(torch.nn.Module):
 
         if imf_train:
             # used in Markovian projection training
-            if self.ent > 0 and gpath is not None:
-                V = V + self.ent * batch_entropy_cost(xt, t, gpath)
-            elif self.cgst > 0 and gpath is not None:
-                V = V + self.cgst * batch_congestion_cost(xt, t, gpath)
-        else:
-            # used in general loss evaluation or Gaussian path training
+            assert cond_sampler is not None, 'The conditional sampler is required for interaction cost estimations.'
             if self.ent > 0:
-                V = V + self.ent * entropy_cost(xt, t, gpath)
+                V = V + self.ent * batch_entropy_cost(xt, t, cond_sampler, self.cond_sampler_name)
+            elif self.cgst > 0:
+                V = V + self.cgst * batch_congestion_cost(xt, t, cond_sampler, self.cond_sampler_name)
+        else:
+            # used in KL loss evaluation or conditional sampler fitting
+            if self.ent > 0:
+                V = V + self.ent * entropy_cost(xt, t, cond_sampler, self.cond_sampler_name)
             elif self.cgst > 0:
                 V = V + self.cgst * congestion_cost(xt)
 
@@ -302,27 +314,37 @@ def obstacle_cost_vneck(xt):
 
 # INTERACTION cost functions: BATCHED versions
 
-def batch_entropy_cost(xt, t, gpath, stabilize=True):
+def batch_entropy_cost(xt, t, cond_sampler, cond_sampler_name, std=0.2, n_iter=20, stabilize=True):
     """
     xt: (B, D)
     t: (B,)
-    -> each xt[i] is sampled from gpath built from batch[i] at time t[i]
+    -> each xt[i] corresponds to time t[i]
+    n_iter: int -> nb of iterations for 'mcmc' conditional sampler
+    std: float -> variance estimator for Gaussian approximation with 'mcmc' conditional sampler
     --> (B,)
 
     The distribution at time t is approximated by the balanced mixture of Gaussian conditional distributions
-    given by gpath(t) defined on the given batch.
+    defined on the given batch. In case of a 'mcmc' conditional sampler, the conditional mean is obtained by the sampler
+    and the std is fixed.
+
+    Note: the use of std may be dependent to the problem.
     """
     B, D = xt.shape
     assert len(t) == B
 
-    # build independent Gaussians
-    mean_t = gpath.mean(t).detach()
-    gamma_t = gpath.gamma(t).detach()
-    # 0: (x0,x1) indexes, 1: time indexes
-    assert mean_t.shape == (B, B, D)
-    assert gamma_t.shape == (B, B, 1)
+    if cond_sampler_name == SPLINE_SAMPLER:
+        mean_t = cond_sampler.mean(t).detach()
+        gamma_t = cond_sampler.gamma(t).detach()
 
-    normals = Normal(mean_t, gamma_t * torch.ones((B, B, D), device=gpath.device), )
+    elif cond_sampler_name == MCMC_SAMPLER:
+        mean_t = cond_sampler.sample(t, x0=xt, n_iter=n_iter).mean(dim=1).detach()
+        gamma_t = std * torch.ones((B, B, 1), device=cond_sampler.device)
+
+    assert mean_t.shape == (B, B, D)  # 0: (x0,x1) indexes, 1: time indexes
+    assert gamma_t.shape == (B, B, 1)  # 0: (x0,x1) indexes, 1: time indexes
+
+    # build independent Gaussians
+    normals = Normal(mean_t, gamma_t * torch.ones((B, B, D), device=cond_sampler.device), )
     indep_normals = Independent(normals, 1)
 
     xxt = xt.unsqueeze(0).expand(B, -1, -1)
@@ -340,23 +362,29 @@ def batch_entropy_cost(xt, t, gpath, stabilize=True):
     return log_pt
 
 
-def batch_congestion_cost(xt, t, gpath, N=5):
+def batch_congestion_cost(xt, t, cond_sampler, cond_sampler_name, n_iter=20, N=5):
     """
     xt: (B, D)
     t: (B,)
-    N: int -> number of samples used to compute the expectation
-    -> each xt[i] is sampled from gpath built from batch[i] at time t[i]
+    -> each xt[i] corresponds to time t[i]
+    n_iter: int -> nb of iterations for 'mcmc' conditional sampler
+    N: int -> number of samples used to compute the expectation for 'spline' conditional sampler
     --> (B,)
     """
 
     B, D = xt.shape
     assert len(t) == B
 
-    samples = gpath.sample_xt(t, N)  # (B,N,B,D), first B -> x batch, second B -> t batch
-    assert samples.shape == (B, N, B, D)
+    if cond_sampler_name == SPLINE_SAMPLER:
+        samples = cond_sampler.sample_xt(t, N).detach()
+    elif cond_sampler_name == MCMC_SAMPLER:
+        N = cond_sampler.N
+        samples = cond_sampler.sample(t, x0=xt, n_iter=n_iter).detach()
 
-    samples = samples.permute(1, 2, 0, 3).reshape(N * B, B, D)
-    indexes = torch.randint(0, B, (N, B)).reshape(N * B)  # select one x sample per simulation (t,n)
+    assert samples.shape == (B, N, B, D)  # (B,N,B,D), first B -> x batch, second B -> t batch
+
+    samples = samples.permute(1, 2, 0, 3).reshape(N * B, B, D)  # (N x times, x batches, D)
+    indexes = torch.randint(0, B, (N, B)).reshape(N * B)  # select one x batch per simulation (n,t)
     yt = samples[torch.arange(N * B), indexes].reshape(N, B, D)
 
     dd = xt - yt
@@ -367,35 +395,37 @@ def batch_congestion_cost(xt, t, gpath, N=5):
 
 
 # INTERACTION cost functions: GENERAL versions
-def entropy_cost(xt, t, gpath, stabilize=True, std=0.2):
+def entropy_cost(xt, t, cond_sampler, cond_sampler_name, std=0.2, stabilize=True):
     """
-    xt: (B, *, T, D), t: (T,) --> (B, *, T)
+    xt: (B, N, T, D), t: (T,) --> (B, N, T)
     """
-    if gpath is not None:
-        return spline_entropy_cost(xt, t, gpath, stabilize)
+    if cond_sampler_name == SPLINE_SAMPLER and cond_sampler is not None:
+        # Gaussian spline fitting
+        return spline_entropy_cost(xt, t, cond_sampler, stabilize)
     else:
+        # MCMC sampler fitting or KL loss evaluation
         return est_entropy_cost(xt, std, stabilize)
 
 
-def spline_entropy_cost(xt, t, gpath, stabilize=True):
+def spline_entropy_cost(xt, t, spline_sampler, stabilize=True):
     """
     xt: (B, N, T, D), t: (T,) --> (B, N, T)
 
     The distribution at time t is approximated by the balanced mixture of Gaussian conditional distributions
-    given by gpath(t) defined on the given batch.
+    defined on the given batch.
     """
     B, N, T, D = xt.shape
     assert t.shape == (T,)
 
     # build B*T indep Gaussians
-    mean_t = gpath.mean(t).detach()
-    gamma_t = gpath.gamma(t).detach()
+    mean_t = spline_sampler.mean(t).detach()
+    gamma_t = spline_sampler.gamma(t).detach()
     assert mean_t.shape == (B, T, D)
     assert gamma_t.shape == (B, T, 1)
 
     normals = Normal(
         mean_t.reshape(B * T, D),
-        gamma_t.reshape(B * T, 1) * torch.ones(B * T, D, device=gpath.device),
+        gamma_t.reshape(B * T, 1) * torch.ones(B * T, D, device=spline_sampler.device),
     )
     indep_normals = Independent(normals, 1)
 
@@ -416,43 +446,42 @@ def spline_entropy_cost(xt, t, gpath, stabilize=True):
     return log_pt
 
 
-@torch.no_grad()
 def est_entropy_cost(xt, std=0.2, stabilize=True):
     """
-    xt: (B, T, D) --> (B, T)
+    xt: (B, N, T, D) --> (B, N, T)
 
-    The distribution at time t is approximated by the balanced mixture of Gaussian conditional distributions
-    with centers given by xt[:, t] and fixed std.
+    The distribution at time t on the n-th channel is approximated by the balanced mixture of Gaussian conditional
+    distributions with centers given by xt[:,n,t] and fixed std.
 
     Note: the use of std may be dependent to the problem.
     """
-    B, T, D = xt.shape
+    B, N, T, D = xt.shape
 
     # build B*T indep Gaussians with given std / bandwidth
     normals = Normal(
-        xt.reshape(B * T, D),
-        std * torch.ones(B * T, D).to(xt),
+        xt.reshape(B * N * T, D),
+        std * torch.ones(B * N * T, D).to(xt),
     )
     indep_normals = Independent(normals, 1)
 
     # evaluate log-prob of all `B` samples at each timestamp w.r.t. `B` Gaussians
-    xxt = xt.unsqueeze(1).expand(-1, B, -1, -1)
-    assert xxt.shape == (B, B, T, D)
+    xxt = xt.unsqueeze(1).expand(-1, B, -1, -1, -1)
+    assert xxt.shape == (B, B, N, T, D)
 
-    log_pt_01 = indep_normals.log_prob(xxt.reshape(B, B * T, D)).reshape(B, B, T)
+    log_pt_01 = indep_normals.log_prob(xxt.reshape(B, B * N * T, D)).reshape(B, B, N, T)
     if stabilize:
-        log_pt = torch.logsumexp(log_pt_01 - torch.FloatTensor([B]).log(), dim=1).reshape(B, T)  # (B, T)
+        log_pt = torch.logsumexp(log_pt_01 - torch.FloatTensor([B]).log(), dim=1).reshape(B, N, T)  # (B, N, T)
     else:
-        pt = log_pt_01.exp().mean(dim=1)  # (B, T)
+        pt = log_pt_01.exp().mean(dim=1)  # (B, N, T)
         log_pt = pt.log()
     assert not torch.isnan(log_pt).any()
-    assert log_pt.shape == (B, T)
+    assert log_pt.shape == (B, N, T)
     return log_pt
 
 
 def congestion_cost(xt):
     """
-    xt: (*, T, D) --> (*, T)
+    xt: (B, N, T, D) --> (B, N, T)
     """
 
     T, D = xt.shape[-2:]

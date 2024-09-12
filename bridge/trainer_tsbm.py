@@ -16,7 +16,7 @@ from .spline import gaussian_path as gpath_lib
 from .runners import *
 from .runners.config_getters import get_model, get_optimizer, get_plotter, get_logger, get_state_cost
 
-DISC_STATE_COSTS = ['quadratic']  # discrete time state costs
+DISC_STATE_COSTS = ['quadratic']  # discrete time state cost names
 
 
 class TSBM:
@@ -736,3 +736,10 @@ class TSBM_Spline(TSBM):
         imf_loss = F.mse_loss(pred / loss_scale, target / loss_scale)
 
         return imf_loss, vi_results
+
+
+class TSBM_MCMC(TSBM):
+    def __init__(self, init_ds, final_ds, test_init_ds, test_init_size, test_final_ds, test_final_size, args,
+                 accelerator=None):
+        super().__init__(init_ds, final_ds, test_init_ds, test_init_size, test_final_ds, test_final_size, args,
+                         accelerator)

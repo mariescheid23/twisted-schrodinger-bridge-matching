@@ -109,6 +109,8 @@ def get_train_and_test_datasets(args):
     if dataset_tag in [DATASET_GAUSSIAN, DATASET_GMM]:
         Distr = Gaussian if dataset_tag == DATASET_GAUSSIAN else GaussianMixture
 
+        shape_x = (args.dim,)
+
         generator = torch.Generator()
         generator.manual_seed(args.seed)
         p0 = Distr(args.dataset.mu_0, args.dataset.var_0, device='cpu', generator=generator)
@@ -123,9 +125,7 @@ def get_train_and_test_datasets(args):
         final_ds = TensorDataset(x1[:args.dataset.dataset_size])
         test_final_ds = TensorDataset(x1[args.dataset.dataset_size:])
 
-        test_init_size, test_final_size = args.dataset.test_dataset_size, args.dataset.test_dataset_size
-
-    return init_ds, final_ds, test_init_ds, test_init_size, test_final_ds, test_final_size
+    return init_ds, final_ds, test_init_ds, test_final_ds, shape_x
 
 
 # Logger

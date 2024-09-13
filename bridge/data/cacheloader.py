@@ -1,32 +1,65 @@
-import time
-import torch
-from torch.utils.data import TensorDataset
+from torch.utils.data import Dataset
 
 
-def TSBM_CacheLoader(sample_direction, sample_net, indexes_to_save, init_dl, final_dl, num_batches, langevin, imf):
-    """Returns a Dataset with evaluations of the SDE at the control points given by indexes_to_save."""
-    start = time.time()
-    all_traj = []
+class ZeroCostDataset(Dataset):
+    def __init__(self, x0, x1, expand_factor=1):
+        """
+        x0: (B, D)
+        x1: (B, D)
+        """
+        (B, D) = x0.shape
+        assert x1.shape == (B, D)
 
-    for b in range(num_batches):
+        self.x0 = x0  # .detach().cpu().clone()
+        self.x1 = x1  # .detach().cpu().clone()
 
-        batch_x = next(init_dl)[0] if sample_direction == "f" else next(final_dl)[0]
+        self.expand_factor = expand_factor
 
-        with torch.no_grad():
-            traj, _, _ = langevin.sample_sde(batch_x, sample_net, sample_direction, imf.N, imf.sde_ts, imf.dt,
-                                             indexes_to_save)
-            # put the traj forward in time
-            if sample_direction == "b":
-                traj = torch.flip(traj, dims=[1])
+    def __len__(self):
+        return self.x0.shape[0] * self.expand_factor
 
-            # store traj
-            all_traj.append(traj)
+    def __getitem__(self, idx):
+        _idx = idx % self.x0.shape[0]
 
-    all_traj = torch.cat(all_traj, dim=0)
-    # size : cache_npar x len(indexes_to_save) x dim
+        x0 = self.x0[_idx]
+        x1 = self.x1[_idx]
 
-    stop = time.time()
-    imf.accelerator.print('Cache size: {0}'.format(all_traj.shape))
-    imf.accelerator.print("Load time: {0}".format(stop - start))
+        return {
+            "x0": x0,
+            "x1": x1,
+        }
 
-    return TensorDataset(all_traj)
+
+class SplineDataset(Dataset):
+    def __init__(self, mean_xt, gamma_xs, expand_factor=1):
+        """
+        mean_xt: (B, T, D)
+        gamma_xt: (B, S, 1)
+        """
+        (B, T, D) = mean_xt.shape
+        (B_, S, D_) = gamma_xs.shape
+        assert T > 2 and S > 2
+        assert B == B_ and D_ == 1
+
+        self.mean_xt = mean_xt  # .detach().cpu().clone()
+        self.gamma_xs = gamma_xs  # .detach().cpu().clone()
+
+        self.expand_factor = expand_factor
+
+    def __len__(self):
+        return self.mean_xt.shape[0] * self.expand_factor
+
+    def __getitem__(self, idx):
+        _idx = idx % self.mean_xt.shape[0]
+
+        x0 = self.mean_xt[_idx, 0]
+        x1 = self.mean_xt[_idx, -1]
+        mean_xt = self.mean_xt[_idx]
+        gamma_xs = self.gamma_xs[_idx]
+
+        return {
+            "x0": x0,
+            "x1": x1,
+            "mean_xt": mean_xt,
+            "gamma_xs": gamma_xs,
+        }

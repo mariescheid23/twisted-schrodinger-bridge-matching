@@ -161,7 +161,6 @@ class EndPointGaussianPath(torch.nn.Module):
         # Use Euler method to sample from the learned flow
         with torch.no_grad():
             b, dim = zt.shape
-
             all_N = ((t - s).abs() / dt + 1).to(torch.int)
             max_N = all_N.max().item()
 
@@ -182,7 +181,8 @@ class EndPointGaussianPath(torch.nn.Module):
                 # case 3: false and t_curr=tend -> do not move
                 z_batch = z.view(b, 1, 1, dim).expand(-1, -1, b, -1)
                 # z_batch of shape (b,1,b,dim)
-                pred = self.drift(t_curr, z_batch, fb)
+                t_eval = self.t_final - t_curr if fb == 'b' else t_curr
+                pred = self.drift(t_eval, z_batch, fb)
                 # pred of shape (b,1,b,dim)
                 pred = pred[torch.arange(b), 0, torch.arange(b)]
                 # pred of shape (b,dim)
@@ -352,8 +352,8 @@ def fit(ccfg, gpath, fb, loss_fn, cost_name, discrete_cfg=None, first_it=False, 
     assert fb in ['f', 'b']
 
     results = {"name": cost_name}
-    results["init_mean"] = gpath.mean_ctl_pts
-    results["init_gamma"] = gpath.std_ctl_pts
+    results["init_mean"] = gpath.mean_ctl_pts.cpu()
+    results["init_gamma"] = gpath.std_ctl_pts.cpu()
 
     ### setup
     B, D, N, T, device = gpath.B, gpath.D, ccfg.N, ccfg.T, gpath.device
@@ -384,13 +384,13 @@ def fit(ccfg, gpath, fb, loss_fn, cost_name, discrete_cfg=None, first_it=False, 
         optim.step()
         losses[itr] = loss.cpu().item()
         if verbose:
-            bar.set_description(f"loss={losses[itr]}")
+            bar.set_description(f"spline loss={losses[itr]}")
 
     gpath.eval()
-    with torch.no_grad():
-        results["final_mean"] = gpath.mean_ctl_pts
-        results["final_gamma"] = gpath.std_ctl_pts
-        results["gpath"] = copy.deepcopy(gpath)  # .cpu()
-        results["losses"] = losses
 
-        return gpath, results
+    results["final_mean"] = gpath.mean_ctl_pts.cpu()
+    results["final_gamma"] = gpath.std_ctl_pts.cpu()
+    results["gpath"] = copy.deepcopy(gpath).cpu()
+    results["losses"] = losses
+
+    return results

@@ -9,20 +9,20 @@ dataset:
   load_data: False
   data_name: gaussian
   mu_0: [-10, -5]
-  mu_1: [7, 2.5]
+  mu_1: [10, 2.5]
   var_0: 0.2
   var_1: 0.5
-  dataset_size: 8192
+  dataset_size: 1024 # 8192
   test_dataset_size: 2048
 
 # cost
 quad_cost:
-  attr: 10.                                      # attraction cost
-  ent: 2.                                      # entropy cost
+  attr: 1.                                     # attraction cost
+  ent: 0.                                      # entropy cost
   cgst: 0.                                     # congestion cost
   compute_ground_truth: False                  # True only in the Gaussian SB setting
-  y_times: [ 0.4, 0.7 ]                        # cost times (>0 and <T)
-  cost_std: 0.2
+  y_times: [ 0.7, 1.0 ]                        # cost times (>0 and <T)
+  cost_std: 0.05
   y_cfg:                                       # prior sample config
     setting: default
     y_types: [gmm, gaussian]                    # gaussian,gmm

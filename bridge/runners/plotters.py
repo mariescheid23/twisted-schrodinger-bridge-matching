@@ -86,8 +86,9 @@ class Plotter(object):
         self.negative_cost = False
 
         self.make_gif = self.args.make_gif
-        self.plot_npar = self.args.plot_npar
         self.plot_boundary = self.args.plot_boundary
+
+        self.plot_npar = self.imf.plot_npar
         self.sde_ts = self.imf.test_sde_ts
         self.N = self.imf.test_N
         self.dt = self.imf.test_dt
@@ -134,21 +135,13 @@ class Plotter(object):
 
         self.path_metric_keys = None
 
-        self.init_mean = None  # shape: (D,)
-        self.init_var = None  # shape: (D,)
-        self.final_mean = None  # shape: (D,)
-        self.final_var = None  # shape: (D,)
-
-    def __call__(self, i, n, fb, vi_result=None):
+    def __call__(self, i, n, fb):
         out = {}
         self.step = self.imf.compute_current_step(i, n)
 
         if self.imf.accelerator.is_main_process:
             out['fb'] = fb
             out['imf_iter'] = n
-
-        if vi_result is not None:
-            self.plot_gpath_2d(vi_result, i, n, fb)
 
         x_target = self.target_data[fb]
         dl_start = self.imf.save_dls_dict[self.dir_to_start[fb]]
@@ -170,26 +163,18 @@ class Plotter(object):
         return out
 
     def build_target_data_dict(self):
+        """Transforms the save dataloaders into tensors."""
         self.target_data = {}
         for dir, target in self.dir_to_target.items():
             dl = self.imf.save_dls_dict[target]
-            iter_dl = iter(dl)
             all_batch_x = []
-            iters = 0
-            npar = self.imf.test_final_size if dir == 'f' else self.imf.test_init_size
-            while iters * self.imf.test_batch_size < npar:
-                try:
-                    batch_x = next(iter_dl)[0]
-                    gather_batch_x = self.imf.accelerator.gather(batch_x)
-                    all_batch_x.append(gather_batch_x.cpu())
-                    iters += 1
-                except StopIteration:
-                    break
+            for batch_x_ in dl:
+                gather_batch_x = self.imf.accelerator.gather(batch_x_[0])
+                all_batch_x.append(gather_batch_x.cpu())
             all_batch_x = torch.cat(all_batch_x, dim=0)
             self.target_data[dir] = all_batch_x
 
     def generate_sequence_joint(self, dl, fb, init_path_metrics):
-        iter_dl = iter(dl)
 
         all_batch_x = []
         all_x_tot = []
@@ -198,31 +183,22 @@ class Plotter(object):
         path_metrics = init_path_metrics
         ts = None
 
-        iters = 0
-        npar = self.imf.test_final_size if fb == 'f' else self.imf.test_init_size
+        for batch_x_ in dl:
+            start = time.time()
+            batch_x = batch_x_[0]
 
-        while iters * self.imf.test_batch_size < npar:
-            try:
-                start = time.time()
-                batch_x = next(iter_dl)[0]
+            with torch.no_grad():
+                sample_net = self.imf.get_sample_net(fb)
+                all_x, all_pred, ts = self.imf.langevin.sample_sde(batch_x, sample_net, fb, self.N, self.sde_ts,
+                                                                   self.dt, self.id_to_log, save_pred=True)
+                path_metrics = self.update_path_metrics(all_x, all_pred, ts, path_metrics)
+                stop = time.time()
+                times.append(stop - start)
 
-                with torch.no_grad():
-                    sample_net = self.imf.get_sample_net(fb)
-                    all_x, all_pred, ts = self.imf.langevin.sample_sde(batch_x, sample_net, fb, self.N, self.sde_ts,
-                                                                       self.dt, self.id_to_log, save_pred=True)
-                    path_metrics = self.update_path_metrics(all_x, all_pred, ts, path_metrics)
-                    stop = time.time()
-                    times.append(stop - start)
+                gather_batch_x = self.imf.accelerator.gather(batch_x)
 
-                    gather_batch_x = self.imf.accelerator.gather(batch_x)
-
-                    all_batch_x.append(gather_batch_x.cpu())
-                    all_x_tot.append(all_x.cpu())
-
-                    iters = iters + 1
-
-            except StopIteration:
-                break
+                all_batch_x.append(gather_batch_x.cpu())
+                all_x_tot.append(all_x.cpu())
 
         all_batch_x = torch.cat(all_batch_x, dim=0)
         all_x_tot = torch.cat(all_x_tot, dim=0)
@@ -320,8 +296,17 @@ class Plotter(object):
             make_gif(plot_paths, output_directory=gif_dir, gif_name=name)
 
     @torch.no_grad()
-    def plot_gpath_2d(self, vi_result, i, n, fb, cmap='Greens'):
-        name = 'imf_iter_' + str(n) + fb + '_inner_iter_' + str(i)
+    def plot_gpath_2d(self, vi_results, n, fb, index_batch, cmap='Greens'):
+        """
+        - vi_results: dict -> all on cpu
+            - init_mean: (B, T_mean, D)
+            - init_gamma: (B, T_std, 1)
+            - final_mean: (B, T_mean, D)
+            - final_gamma: (B, T_std, 1)
+            - gpath
+            - losses: list
+        """
+        name = 'imf_iter_' + str(n) + fb + '_cache'
         im_dir = os.path.join(self.im_dir, name)
         os.makedirs(im_dir, exist_ok=True)
 
@@ -333,19 +318,19 @@ class Plotter(object):
             ax.relim()
             ax.autoscale()
 
-        B, T, D = vi_result["init_mean"].shape
+        B, T, D = vi_results["init_mean"].shape
 
         ## Plot mean & std (only the first pair)
         colors = get_colors(T, start=0.2, end=0.8, cmap=cmap)
-        plot_2D_scatter(axs[0], vi_result["init_mean"][0], c=colors, title="Mean: init")
-        plot_2D_scatter(axs[1], vi_result["final_mean"][0], c=colors, title="Mean: optimized")
-        axs[2].plot(vi_result["gpath"].gamma.t.cpu(), vi_result["init_gamma"][0], "-x")
-        axs[2].plot(vi_result["gpath"].gamma.t.cpu(), vi_result["final_gamma"][0], "-x")
+        plot_2D_scatter(axs[0], vi_results["init_mean"][0], c=colors, title="Mean: init")
+        plot_2D_scatter(axs[1], vi_results["final_mean"][0], c=colors, title="Mean: optimized")
+        axs[2].plot(vi_results["gpath"].gamma.t, vi_results["init_gamma"][0], "-x")
+        axs[2].plot(vi_results["gpath"].gamma.t, vi_results["final_gamma"][0], "-x")
         axs[2].set_xlabel('Control times')
         axs[2].set_title(r"Std: init vs optimized")
 
         ## Plot loss
-        losses = vi_result["losses"]
+        losses = vi_results["losses"]
         axs[3].plot(losses)
         axs[3].set_xlabel('Nb of iterations')
         if not self.negative_cost:
@@ -356,14 +341,14 @@ class Plotter(object):
         mB, S, N = 512, 10, 64
         colors = get_colors(S, start=0.2, end=0.8, cmap="Greens")
         with torch.no_grad():
-            xt = vi_result["gpath"].sample_xt(torch.linspace(0, self.T, S), N=N)  # (B, N, S, D)
+            xt = vi_results["gpath"].sample_xt(torch.linspace(0, self.T, S), N=N)  # (B, N, S, D)
             xt = xt.permute(2, 0, 1, 3).reshape(S, B * N, D)
         for i, x in enumerate(xt):
             rand_idx = torch.randperm(B * N)[:64]
             plot_2D_scatter(axs[4], x[rand_idx], color=colors[i], s=1)
         axs[4].set_title(r"Optimized $X_t$")
 
-        save_fig(im_dir, 'spline_optimization')
+        save_fig(im_dir, f'spline_optimization_batch_{index_batch+1}')
 
 
 class AllTimeStateCostPlotter(Plotter):
@@ -431,7 +416,7 @@ class AllTimeStateCostPlotter(Plotter):
 class SparseTimeStateCostPlotter(Plotter):
     def __init__(self, imf, args, im_dir='./im', gif_dir='./gif'):
         super().__init__(imf, args, im_dir, gif_dir)
-        self.path_metric_keys = []
+        self.path_metric_keys = ['control_cost', 'state_cost', 'total_cost']
         self.V = self.imf.V
 
     def plot_state_cost(self, ax, give_label=True):

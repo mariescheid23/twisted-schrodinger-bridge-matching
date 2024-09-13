@@ -27,14 +27,18 @@ class Twisted_BM:
                    save_pred=False):
         """
         - x_start: (B, shape_x)
-        - sde_timesteps: (num_steps+1, )
+        - sample_net: net that approximates the drift of the SDE
+        - sample_direction: 'f' or 'b'
+        - num_steps: int -> nb of SDE integration steps
+        - sde_timesteps: (num_steps+1, ) -> associated times
             - if sample_direction=='f': increasing times
             - if sample_direction=='b': decreasing times
+        - dt: float -> SDE integration step-size
         - id_to_log: (n,) where 0 < n <= num_steps+1 -> array of indexes between 0 and num_steps to be saved
 
         Returns:
         - log_x: (B, n, shape_x)
-        - log_pred: (B, n, shape_x)
+        - log_pred: (B, n, shape_x) if save_pred else None
         - ts: (n,) -> corresponding times
         """
         sde_ts = sde_timesteps[sample_direction]
@@ -70,8 +74,9 @@ class Twisted_BM_ZeroCost(Twisted_BM):
         """
         - x0: (B, dim)
         - x1: (B, dim)
-        - s_noise: (B, dim) -> standard Gaussian noise
+        - z_noise: (B, dim) -> standard Gaussian noise
         - t: (B, 1)
+        - fb: 'f' or 'b'
 
         --> target : (B, dim)
         """
@@ -87,43 +92,47 @@ class Twisted_BM_ZeroCost(Twisted_BM):
             return target
 
 
-class Twisted_BM_Spline(Twisted_BM):
-    def __init__(self, state_cost, vi_loss, scale_cost_by_sigma, t_final, sigma, shape_x, device):
+class Twisted_BM_GeneralCost(Twisted_BM):
+    def __init__(self, state_cost, method, scale_cost_by_sigma, t_final, sigma, shape_x, device):
         super().__init__(t_final, sigma, shape_x, device)
         self.V = state_cost
-        self.vi_loss = vi_loss
+        assert method in ['ours', 'gsbm']
+        self.method = method
         self.scale_cost_by_sigma = scale_cost_by_sigma
 
-    def get_train_target_from_spline(self, x0, x1, z_t, z_s, t, s, mask_s_t, fb, gpath):
+    def get_train_target_from_cond_sampler(self, x0, x1, z_t, z_s, t, s, s_times, mask_s_t, fb, cond_sampler):
         """
         - x0: (B, dim)
         - x1: (B, dim)
         - z_t: (B, dim) associated with times t : (B, 1)
-        - z_s: (B, dim) associated with times s : (B, 1)
+        - z_s: (B, dim) associated with times s, s_times : (B, 1)
         - mask_s_t_ : (B, 1) with booleans if discrete time V // None if continuous time V
+        - fb: 'f' or 'b'
+        - cond_sampler: either gpath (for spline) or mcmc_sampler (for MCMC)
 
-        Note: values of s and s_ are float for continuous time V or int for discrete time V
+        Note:
+        - if V is a continuous time cost: s=s_times
+        - if V is a discrete time cost: s are indexes and s_times are corresponding discrete cost times
 
         --> target : (B, dim)
         """
         b = x0.shape[0]
         scale_s = self.sigma ** 2 if self.scale_cost_by_sigma else 1.0
-        gpath.eval()
-        if self.vi_loss == 'ours':
+        if self.method == 'gsbm':
+            # only works for Spline conditional sampler
+            with torch.no_grad():
+                size_no_expand = (-1,) * len(self.d_x)
+                z_t_mult = z_t.view(b, 1, 1, *self.d_x).expand(-1, -1, b, *size_no_expand)
+                target = cond_sampler.drift(t.squeeze(-1), z_t_mult, fb)[torch.arange(b), 0, torch.arange(b)]
+        else:
+            # works for Spline and MCMC conditional sampler
             z_s_inp = z_s.detach().requires_grad_()
-            cost_eval = self.V(xt=z_s_inp, t=s.squeeze(-1), mask=mask_s_t, cond_sampler=gpath, imf_train=True)
+            cost_eval = self.V(xt=z_s_inp, t=s.squeeze(-1), mask=mask_s_t, cond_sampler=cond_sampler, imf_train=True)
             cost_eval.backward(torch.ones_like(z_s_inp[:, 0]))
             grad_cost = z_s_inp.grad
             with torch.no_grad():
                 if fb == 'f':
-                    target = (x1 - z_t) / (self.T - t)
-                    target -= scale_s * (self.T - s) * grad_cost / (self.T - t)
+                    target = (x1 - z_t) / (self.T - t) - scale_s * (self.T - s_times) * grad_cost / (self.T - t)
                 else:
-                    target = (x0 - z_t) / t
-                    target -= scale_s * s * grad_cost / t
-        else:
-            with torch.no_grad():
-                size_no_expand = (-1,) * len(self.d_x)
-                z_t_mult = z_t.view(b, 1, 1, *self.d_x).expand(-1, -1, b, *size_no_expand)
-                target = gpath.drift(t.squeeze(-1), z_t_mult, fb)[torch.arange(b), 0, torch.arange(b)]
+                    target = (x0 - z_t) / t - scale_s * s_times * grad_cost / t
         return target

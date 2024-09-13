@@ -193,7 +193,7 @@ class CrowdNavStateCost(torch.nn.Module):
 def build_obstacle_cost(name):
     return {
         "gmm": obstacle_cost_gmm,
-        "stunnel": obstacle_cost_stunnel,
+        "stunnel": obstacle_stunnel_mog,  # "stunnel": obstacle_cost_stunnel,
         "vneck": obstacle_cost_vneck,
         "drunken_spider": obstacle_cost_drunken_spider,
     }.get(name)
@@ -272,7 +272,7 @@ def obstacle_cost_gmm(xt):
     return (cost1 + cost2 + cost3).reshape(*Bs)
 
 
-def obstacle_cost_stunnel(xt):
+def obstacle_cost_stunnel(xt, beta=1.0, threshold=20.):
     """
     xt: (*, 2) -> (*,)
     """
@@ -287,14 +287,40 @@ def obstacle_cost_stunnel(xt):
 
     d = a * (x - centers[0][0]) ** 2 + b * (y - centers[0][1]) ** 2
     # c1 = 1500 * (d < c)
-    c1 = F.softplus(c - d, beta=1, threshold=20)
+    c1 = F.softplus(c - d, beta=beta, threshold=threshold)
 
     d = a * (x - centers[1][0]) ** 2 + b * (y - centers[1][1]) ** 2
     # c2 = 1500 * (d < c)
-    c2 = F.softplus(c - d, beta=1, threshold=20)
+    c2 = F.softplus(c - d, beta=beta, threshold=threshold)
 
     cost = (c1 + c2).reshape(*Bs)
     return cost
+
+
+def obstacle_stunnel_mog(xt):
+    """
+    xt: (*, dim) -> (*,)
+
+    Obstacle function that could replace stunnel.
+    """
+    shape_batch, D = xt.shape[:-1], xt.shape[-1]
+    assert D == 2
+
+    minus_ones_tuple = (-1,) * len(shape_batch)
+    xt = xt.unsqueeze(-2).expand(*minus_ones_tuple, 2, -1)
+
+    a, b, c, centers = obstacle_cfg_stunnel()
+    centers = torch.tensor(centers).float().to(xt.device)  # (2,D)
+    scale = torch.tensor([0.5, 3.]).float().unsqueeze(0).expand(2, -1).to(xt.device)  # (2,D)
+
+    normals = Normal(centers, scale, )
+    indep_normals = Independent(normals, 1)
+
+    log_probs = indep_normals.log_prob(xt)  # (*, 2)
+    log_prob_mixture = torch.logsumexp(log_probs - torch.FloatTensor([2]).log(), dim=-1)
+    assert log_prob_mixture.shape == shape_batch
+
+    return 1000. * log_prob_mixture.exp()
 
 
 def obstacle_cost_vneck(xt):

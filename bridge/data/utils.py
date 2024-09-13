@@ -3,6 +3,10 @@ import torch
 import math
 
 
+def gather(outputs, key):
+    return torch.cat([o[key].detach().cpu() for o in outputs], dim=0)
+
+
 class Gaussian:
     def __init__(self, mu, var, device, generator=None):
         self.mean = torch.tensor(mu).float().to(device)
@@ -62,7 +66,7 @@ class GaussianSB:
         scale = self.sigma ** 2 if self.scale_cost_by_sigma else 1.0
         sig_0_T_sq = self.sigma ** 2 * (self.t_final - self.t_sample)
         sig_0_T_sq += self.sigma ** 2 * self.cost_std ** 2 * self.t_sample / (
-                    self.cost_std ** 2 + scale * self.t_sample)
+                self.cost_std ** 2 + scale * self.t_sample)
         alpha = self.cost_std ** 2 / (self.cost_std ** 2 + scale * self.t_sample)
         return (-sig_0_T_sq + math.sqrt(sig_0_T_sq ** 2 + 4 * alpha ** 2 * self.var_0 * self.var_1)) / (2. * alpha)
 
@@ -170,7 +174,7 @@ class QuadraticCondDistr(torch.nn.Module):
         scale = self.sigma ** 2 if self.scale_cost_by_sigma else 1.0
         total_var = self.t_final * self.cost_std ** 2 + scale * self.t_sample * (self.t_final - self.t_sample)
         mean = self.cost_std ** 2 * self.t_sample * self.x1 + self.cost_std ** 2 * (
-                    self.t_final - self.t_sample) * self.x0
+                self.t_final - self.t_sample) * self.x0
         mean += scale * self.t_sample * (self.t_final - self.t_sample) * self.y.mean(dim=0)
         mean /= total_var
         return mean

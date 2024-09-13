@@ -99,7 +99,7 @@ def compute_kl_path_metric_discrete(all_x, all_pred, ts, sigma, state_cost, scal
 
     metrics = dict()
     metrics["control_cost"] = cost_c.mean().item()
-    metrics["state_cost"] = cost_s.sum().item()
+    metrics["state_cost"] = cost_s.sum(dim=-1).mean().item()
     metrics["total_cost"] = metrics["control_cost"] + metrics["state_cost"]
     return metrics
 

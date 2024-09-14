@@ -152,44 +152,54 @@ class EndPointGaussianPath(torch.nn.Module):
         """
         t: (B,)
         zt: (B, dim)
-        s: (B,) -> can have the same value as t
+        s: (B,S) -> multiple arrival times per each (t,z_t), can have the same value as t
 
         Sample in the direction fb from time t to s, starting from zt, with uniform step size given by dt.
-        --> zs: (B, dim)
+        --> zs: (B, S, dim)
         """
         assert fb in ['f', 'b']
         # Use Euler method to sample from the learned flow
         with torch.no_grad():
             b, dim = zt.shape
+            b_s, S = s.shape
+            assert t.shape == (b,) and b_s == b
+
+            t = t.unsqueeze(1).expand(-1, S).reshape(b * S)  # (b*S,)
+            s = s.reshape(b * S)  # (b*S,)
             all_N = ((t - s).abs() / dt + 1).to(torch.int)
             max_N = all_N.max().item()
 
             z = zt.clone()
+            z = z.unsqueeze(1).expand(-1, S, -1)  # (b,S,dim)
             if fb == 'f':
                 tstart = t.clone()
                 tend = s.clone()
             else:
                 tstart = (self.t_final - t).clone()
                 tend = (self.t_final - s).clone()
-            t_curr = tstart.clone()
+            t_curr = tstart.clone()  # (b*S,)
             for i in range(max_N):
                 mask = t_curr + dt < tend
                 actual_dt = dt * mask + (tend - t_curr) * (~ mask)
-                actual_dt = actual_dt.view(-1, 1)
+                actual_dt = actual_dt.view(b, S, 1)  # (b,S,1)
                 # case 1: true and t_curr < tend -> move from dt
                 # case 2: false and t_curr < tend -> move from the diff
                 # case 3: false and t_curr=tend -> do not move
-                z_batch = z.view(b, 1, 1, dim).expand(-1, -1, b, -1)
-                # z_batch of shape (b,1,b,dim)
+                # z_batch = z.view(b, 1, 1, dim).expand(-1, -1, b, -1)
+                z_batch = z.unsqueeze(1).expand(-1, b, -1, dim).reshape(b, 1, b * S, dim)
+                # z_batch of shape (b,1,b*S,dim)
                 t_eval = self.t_final - t_curr if fb == 'b' else t_curr
-                pred = self.drift(t_eval, z_batch, fb)
-                # pred of shape (b,1,b,dim)
-                pred = pred[torch.arange(b), 0, torch.arange(b)]
-                # pred of shape (b,dim)
-                z += pred * actual_dt
+                pred = self.drift(t_eval, z_batch, fb).detach()
+                # pred of shape (b,1,b*S,dim)
+                pred = pred.expand(-1, S, -1, -1).reshape(b * S, b * S, dim)
+                # pred = pred[torch.arange(b), 0, torch.arange(b)]
+                pred = pred[torch.arange(b * S), torch.arange(b * S)].reshape(b, S, dim)
+                # pred of shape (b,S,dim)
+                z = z + pred * actual_dt
                 z += self.sigma * torch.randn_like(z, device=t.device) * torch.sqrt(actual_dt)
                 # no move if tend is reached
                 t_curr = torch.minimum(tend, t_curr + dt)
+            assert z.shape == (b, S, dim)
             return z
 
     def ft(self, t, xt, fb):

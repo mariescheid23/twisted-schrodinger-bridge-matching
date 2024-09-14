@@ -65,6 +65,7 @@ class TSBM:
 
         # need to sample pairs of time-steps (active for not zero state costs)
         self.sample_s = False
+        self.num_s_per_t = 0
 
         # Langevin sampler
         self.langevin = None
@@ -382,19 +383,21 @@ class TSBM:
 
         Returns sampled times to compute the Markovian projection loss in direction forward_or_backward:
         - t: (batch_size, 1)
-        - s: (batch_size, 1)  -> None if self.sample_s is None
+        - s: (batch_size, num_s_per_t, 1)  -> None if self.sample_s is None
         - mask_s_t: None
         """
         # uniform sampling on (2*eps,T-2*eps)
         t = (self.T - 4 * self.eps) * torch.rand((self.batch_size, 1), device=self.device) + 2 * self.eps
+        t_ = t.view(t.shape[0], 1, 1)
         if fb == 'f' and self.sample_s:
             # uniform sampling on (t+eps,T-eps)
-            s = (self.T - t - 2 * self.eps) * torch.rand((self.batch_size, 1), device=self.device) + self.eps + t
-            assert (t - s).max() < 0
+            s = (self.T - t_ - 2 * self.eps) * torch.rand((self.batch_size, self.num_s_per_t, 1),
+                                                          device=self.device) + self.eps + t_
+            assert (t_ - s).max() < 0
         elif fb == 'b' and self.sample_s:
             # uniform sampling on (eps,t-eps)
-            s = (t - 2 * self.eps) * torch.rand((self.batch_size, 1), device=self.device) + self.eps
-            assert (t - s).min() > 0
+            s = (t_ - 2 * self.eps) * torch.rand((self.batch_size, self.num_s_per_t, 1), device=self.device) + self.eps
+            assert (t_ - s).min() > 0
         else:
             s = None
         mask_s_t = None
@@ -405,8 +408,8 @@ class TSBM:
 
         Returns sampled times to compute the Markovian projection loss in direction fb:
         - t: (batch_size, 1)
-        - index_s: (batch_size, 1)  -> indexes of sampled cost times or None if self.sample_s is None
-        - mask_s_t: (batch_size, 1) -> None if self.sample_s is None
+        - index_s: (batch_size, K, 1)  -> indexes of all cost times or None if self.sample_s is None
+        - mask_s_t: (batch_size, K, 1) -> None if self.sample_s is None
 
         Note: only times index_s[mask_s_t] correspond to truthful cost times.
         """
@@ -418,38 +421,39 @@ class TSBM:
         cost_times_ = self.disc_cost_times.view(1, self.K).expand(self.batch_size, -1)  # (batch_size, K)
 
         if self.sample_s:
-            mask = cost_times_ >= t_ + self.eps if fb == 'f' else cost_times_ <= t_ - self.eps  # (batch_size, K)
+            index_s = torch.arange(self.K).view(1, self.K).expand(self.batch_size, -1)  # (batch_size, K)
+            mask_s_t = cost_times_ >= t_ + self.eps if fb == 'f' else cost_times_ <= t_ - self.eps  # (batch_size, K)
 
-            total_s = mask.sum(dim=1)  # (batch_size,): the number of possible s to be chosen for each t -> int
-            mask_s_t = total_s > 0  # (batch_size,): can we choose some s for each t ? -> boolean
+            # BELOW : Random selection of cost times (OLD)
+            # total_s = mask.sum(dim=1)  # (batch_size,): the number of possible s to be chosen for each t -> int
+            # mask_s_t = total_s > 0  # (batch_size,): can we choose some s for each t ? -> boolean
+
+            # if fb == 'f':
+            #     upper_s = self.K * torch.ones((self.batch_size,), device=self.device, dtype=torch.int64)  # -> int
+            #     low_s = self.K - total_s  # (batch_size,): first index of s -> between 0 and K (K = no s can be chosen)
+            #     low_s_reg = (self.K - 1) * torch.ones((self.batch_size,), device=self.device, dtype=torch.int64)
+            #     low_s = torch.min(low_s, low_s_reg)  # (batch_size,): between 0 and K-1 -> int
+            # uniform sampling among the cost times > t
+            # else:
+            #     low_s = torch.zeros((self.batch_size,), device=self.device, dtype=torch.int64)  # -> int
+            #     upper_s = total_s  # (batch_size,): last index of s + 1 -> between 0 (no s can be chosen) and K
+            #     upper_s_reg = torch.ones((self.batch_size,), device=self.device, dtype=torch.int64)
+            #     upper_s = torch.max(upper_s, upper_s_reg)  # (batch_size,): between 1 and K -> int
+            #    # uniform sampling among the cost times < t
+
+            # index_s = torch.concatenate(
+            #     [torch.randint(low, high, (1,), device=self.device) for low, high in
+            #      zip(low_s, upper_s)])  # (batch_size,)
+            # s = self.disc_cost_times[index_s]  # (batch_size,)
 
             if fb == 'f':
-                upper_s = self.K * torch.ones((self.batch_size,), device=self.device, dtype=torch.int64)  # -> int
-                low_s = self.K - total_s  # (batch_size,): first index of s -> between 0 and K (K = no s can be chosen)
-                low_s_reg = (self.K - 1) * torch.ones((self.batch_size,), device=self.device, dtype=torch.int64)
-                low_s = torch.min(low_s, low_s_reg)  # (batch_size,): between 0 and K-1 -> int
-                # uniform sampling among the cost times > t
+                assert (t_ - cost_times_)[mask_s_t].max() < 0
             else:
-                low_s = torch.zeros((self.batch_size,), device=self.device, dtype=torch.int64)  # -> int
-                upper_s = total_s  # (batch_size,): last index of s + 1 -> between 0 (no s can be chosen) and K
-                upper_s_reg = torch.ones((self.batch_size,), device=self.device, dtype=torch.int64)
-                upper_s = torch.max(upper_s, upper_s_reg)  # (batch_size,): between 1 and K -> int
-                # uniform sampling among the cost times < t
-
-            index_s = torch.concatenate(
-                [torch.randint(low, high, (1,), device=self.device) for low, high in
-                 zip(low_s, upper_s)])  # (batch_size,)
-            s = self.disc_cost_times[index_s]  # (batch_size,)
+                assert (t_ - cost_times_)[mask_s_t].min() > 0
 
             t = t.unsqueeze(-1)
-            s = s.unsqueeze(-1)
             index_s = index_s.unsqueeze(-1)
             mask_s_t = mask_s_t.unsqueeze(-1)
-
-            if fb == 'f':
-                assert (t - s)[mask_s_t].max() < 0
-            else:
-                assert (t - s)[mask_s_t].min() > 0
         else:
             index_s = None
             mask_s_t = None
@@ -496,10 +500,14 @@ class TSBM:
             # get train times
             if self.args.cost_name in DISC_STATE_COSTS:
                 t, s, mask_s_t = self.get_train_discrete_times(forward_or_backward)
-                # here, s is a tensor of indexes
+                # t: (batch_size, 1)
+                # s: (batch_size, K, 1) -> here, s is a tensor of indexes
+                # mask_s_t: (batch_size, K, 1)
             else:
                 t, s, mask_s_t = self.get_train_continuous_times(forward_or_backward)
-                # here, s is a tensor of times
+                # t: (batch_size, 1)
+                # s: (batch_size, num_s_per_t, 1) -> here, s is a tensor of times
+                # mask_s_t: None
 
             imf_loss = self.get_train_loss(batch, t, s, mask_s_t, forward_or_backward, sample_direction, first_it)
             self.accelerator.backward(imf_loss)
@@ -661,6 +669,8 @@ class TSBM_Spline(TSBM):
 
         # Activate sampling of pairs of timesteps
         self.sample_s = True
+        self.num_s_per_t = int(self.args.num_s_per_t)
+        assert self.num_s_per_t > 0
 
         # Control points for Gaussian VI approximation
         self.N_mean = self.args.spline.N_mean
@@ -673,6 +683,7 @@ class TSBM_Spline(TSBM):
         assert self.vi_loss in ['ours', 'gsbm']
         if self.vi_loss == 'gsbm':
             self.loss_scale = False
+            self.num_s_per_t=1
 
         # Build control times
         self.build_spline_control_times()
@@ -691,27 +702,27 @@ class TSBM_Spline(TSBM):
     def get_train_samples_from_spline(self, t, s, fb, gpath, ds=0.01):
         """
         - t: (B,)
-        - s: (B,)
+        - s: (B,S)
         - fb: 'f' or 'b'
         - gpath: Gaussian VI module
         - ds: step-size used for SDE gpath integration
 
         --> z_t: (B, dim)
-        --> z_s: (B, dim): if self.vi_loss=='gsbm', tensor of zeros
+        --> z_s: (B*S, dim): if self.vi_loss=='gsbm', tensor of zeros
         """
+        b = self.batch_size
+        b_s, S = s.shape
+        assert b == b_s and t.shape == (b,)
 
         # 1. Sampling zt
-        b = self.batch_size
-        assert b == t.shape[0]
-        assert b == s.shape[0]
-        z_t = gpath.sample_xt(t, 1).detach()[torch.arange(b), 0, torch.arange(b)]
+        z_t = gpath.sample_xt(t, 1).detach()[torch.arange(b), 0, torch.arange(b)]  # (b,dim)
 
         # 2. Sampling zs
         if self.vi_loss == 'ours':
-            z_s = gpath.sample_sde(t, z_t, s, ds, fb)
+            z_s = gpath.sample_sde(t, z_t, s, ds, fb).detach()  # (b,S,dim)
+            z_s = z_s.reshape((b * S, *self.shape_x))
         else:
-            z_s = torch.zeros_like(z_t)
-
+            z_s = torch.zeros((b * S, *self.shape_x), device=self.device)  # (b*S,dim)
         return z_t, z_s
 
     def fit_conditional_sampler(self, x0, x1, x_t, control_point_times, fb, n, first_it, index_batch):
@@ -767,8 +778,8 @@ class TSBM_Spline(TSBM):
         """
         - batch: dict -> 'x0', 'x1', 'mean_xt', 'gamma_xs'
         - t: (B, 1)
-        - s: (B, 1) -> tensor of int if discrete time V or float if continuous time V
-        - mask_s_t: (B,1) if discrete time V or None if continuous time V
+        - s: (B, S, 1) -> tensor of int if discrete time V (S=K) or float if continuous time V
+        - mask_s_t: (B,S, 1) if discrete time V or None if continuous time V
         - fb: 'f' or 'b'
         - sample_direction: if fb=='f' -> 'b', if fb=='b' -> 'f'
         - first_it: True or False
@@ -785,28 +796,46 @@ class TSBM_Spline(TSBM):
                                                ys=batch['gamma_xs'], sigma=self.sigma, t_final=self.T,
                                                basedrift=basedrift, device=self.device)
 
+        B, S = s.shape[:2]
+        assert t.shape == (B, 1) and x0.shape[0] == x1.shape[0] == B
+
+        t_ = t.unsqueeze(1).expand(-1, S, -1)  # (B,S,1)
+
         # Get the s times
         if mask_s_t is not None:
-            s_times = self.disc_cost_times[s] * mask_s_t + t * (~mask_s_t)  # (B,1)
+            s_times = self.disc_cost_times[s] * mask_s_t + t_ * (~mask_s_t)  # (B,S,1)
             # if no truthful s time, we set s_time to t by default
-            mask_s_t = mask_s_t.squeeze(-1)
+            mask_s_t = mask_s_t.view(B * S)  # (B,S)
         else:
-            s_times = s  # (B,1)
+            s_times = s  # (B,S,1)
 
         # Sample from gpath
         z_t, z_s = self.get_train_samples_from_spline(t.squeeze(-1), s_times.squeeze(-1), fb, gpath)
         # in the discrete time case: z_s=z_t if no truthful s time
+        assert z_t.shape == (B, *self.shape_x) and z_s.shape == (B * S, *self.shape_x)
+
+        s = s.reshape(B * S, 1)
+        t_ = t_.reshape(B * S, 1)
+        s_times = s_times.reshape(B * S, 1)
+
+        minus_ones = (-1,) * len(self.shape_x)
+        x0 = x0.unsqueeze(1).expand(-1, S, *minus_ones).reshape(B * S, *self.shape_x)
+        x1 = x1.unsqueeze(1).expand(-1, S, *minus_ones).reshape(B * S, *self.shape_x)
+        z_t_ = z_t.unsqueeze(1).expand(-1, S, *minus_ones).reshape(B * S, *self.shape_x)
 
         # Compute the target and the prediction
-        target = self.langevin.get_train_target_from_cond_sampler(x0, x1, z_t, z_s, t, s, s_times, mask_s_t, fb, gpath)
-        pred = self.net[fb](z_t, t)
+        target = self.langevin.get_train_target_from_cond_sampler(x0, x1, z_t_, z_s, t_, s, s_times, mask_s_t, fb, gpath)
+        pred = self.net[fb](z_t, t).unsqueeze(1).expand(-1, S, *minus_ones).reshape(B * S, *self.shape_x)
+        assert target.shape == pred.shape == (B * S, *self.shape_x)
 
         # Define loss rescaling
         gamma_points = gpath.gamma(t.squeeze(-1))[torch.arange(self.batch_size), torch.arange(self.batch_size)]
         if self.loss_scale and fb == 'f':
             loss_scale = torch.sqrt(1. + (gamma_points / (self.T - t)) ** 2)
+            loss_scale = loss_scale.unsqueeze(1).expand(-1, S, -1).reshape(B * S, 1)
         elif self.loss_scale and fb == 'b':
             loss_scale = torch.sqrt(1. + (gamma_points / t) ** 2)
+            loss_scale = loss_scale.unsqueeze(1).expand(-1, S, -1).reshape(B * S, 1)
         else:
             loss_scale = 1.
 

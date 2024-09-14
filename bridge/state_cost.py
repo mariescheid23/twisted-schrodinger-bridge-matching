@@ -111,6 +111,7 @@ class QuadraticStateCost(torch.nn.Module):
         """
         xt: (*, T, D)
         t: (T,)
+        mask: (T,)
         ===
         cost: (*, T)
         """
@@ -311,7 +312,7 @@ def obstacle_stunnel_mog(xt):
 
     a, b, c, centers = obstacle_cfg_stunnel()
     centers = torch.tensor(centers).float().to(xt.device)  # (2,D)
-    scale = torch.tensor([0.5, 3.]).float().unsqueeze(0).expand(2, -1).to(xt.device)  # (2,D)
+    scale = torch.tensor([2.0, 8.]).float().unsqueeze(0).expand(2, -1).to(xt.device)  # (2,D)
 
     normals = Normal(centers, scale, )
     indep_normals = Independent(normals, 1)

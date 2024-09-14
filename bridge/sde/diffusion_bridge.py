@@ -106,7 +106,7 @@ class Twisted_BM_GeneralCost(Twisted_BM):
         - x1: (B, dim)
         - z_t: (B, dim) associated with times t : (B, 1)
         - z_s: (B, dim) associated with times s, s_times : (B, 1)
-        - mask_s_t_ : (B, 1) with booleans if discrete time V // None if continuous time V
+        - mask_s_t_ : (B,) with booleans if discrete time V // None if continuous time V
         - fb: 'f' or 'b'
         - cond_sampler: either gpath (for spline) or mcmc_sampler (for MCMC)
 
@@ -130,6 +130,7 @@ class Twisted_BM_GeneralCost(Twisted_BM):
             cost_eval = self.V(xt=z_s_inp, t=s.squeeze(-1), mask=mask_s_t, cond_sampler=cond_sampler, imf_train=True)
             cost_eval.backward(torch.ones_like(z_s_inp[:, 0]))
             grad_cost = z_s_inp.grad
+            assert x0.shape == x1.shape == z_t.shape == grad_cost.shape
             with torch.no_grad():
                 if fb == 'f':
                     target = (x1 - z_t) / (self.T - t) - scale_s * (self.T - s_times) * grad_cost / (self.T - t)

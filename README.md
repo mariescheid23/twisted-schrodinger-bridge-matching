@@ -9,25 +9,23 @@ Throughout this work, we consider a time-dependent potential $V:[0,T]\times \mat
 
 We propose solving two generalized versions of the Schrödinger Bridge problem:
 - a continuous time version, where $V$ is assumed to be continuous with respect to time
-$$
-  \min_{u} \int_{0}^T \mathbb{E}[\frac{1}{2}\|u_t(X^u_t)\|^2 + V_t(X^u_t)] \mathrm{d}t \quad \text{such that } \mathrm{d}X_t^{u} = u_t(\mathrm{d}X_t^{u})\mathrm{d} t +  \sigma\mathrm{d}B_t,\, X_0^{u} \sim \mu,  \, X_T^{u} \sim \nu
-$$
+![Demo](assets/latex/gsb_continuous.png)
 - a discrete time version, where $V$ is observed at $K$ sparse times, $K$ being relatively small
-$$
-  \min_{u} \int_{0}^T \mathbb{E}[\frac{1}{2}\|u_t(X^u_t)\|^2] \mathrm{d}t + \sum_{k=1}^K V_{t_k}(X^u_{t_k})\quad\text{such that } \mathrm{d}X_t^{u} = u_t(\mathrm{d}X_t^{u})\mathrm{d} t +  \sigma\mathrm{d}B_t,\, X_0^{u} \sim \mu,  \, X_T^{u} \sim \nu
-$$
+![Demo](assets/latex/gsb_discrete.png)
 
 Here, $\mu$ and $\nu$ are prescribed marginal constraints on time interval $[0,T]$. 
 If $V \equiv 0$, we return to the traditional SB problem in both cases. Applications of this SB formulation
-include complex trajectory inference problems over population dynamics:
-- in continuous time: $V$ can be a navigation state cost translating 
+include complex trajectory inference problems over population dynamics.
+
+In continuous time: $V$ can be a navigation state cost translating 
 physical obstacles to avoid (in this case, independent of time), enhanced with an additional mean-field cost (entropy or congestion) involving the marginal $p^u_t$.
-- in discrete time: $V$ can be a distance cost to snapshot data that we aim to be close to,
+
+In discrete time: $V$ can be a distance cost to snapshot data that we aim to be close to,
 but that are too sparse to form a real dataset (and therefore cannot be used into multi-marginal SB framework). For instance, we may consider the quadratic cost: given a timestep $t_k$,
-with observed data samples $\{y_m\}_{m=1}^M$, we consider the following cost
-$$
-V_{t_k}(x)= \frac{1}{M}\sum_{m=1}^M \frac{\|x-y_m\|^2}{2 \gamma^2}
-$$
+with observed data samples $y_m$, we consider the following cost
+<p align="center">
+  <img src="assets/latex/quadratic_cost.png" alt="My image" width="150">
+</p>
 where $\gamma>0$ is a prescribed bandwidth. When taking $\gamma \to 0$, this forces trajectory alignment to the mean $\frac{1}{M}\sum_{m=1}^M y_m$.
 
 ## Description of the method
@@ -152,7 +150,9 @@ Change `setting` in config file `config.yaml` to `stunnel` and run
 python main.py
 ```
 Here is the result after 100 SGD iterations of the Markovian loss in the forward direction:
-![Demo](assets/stunnel_first_markovian_iteration.gif)
+<p align="center">
+  <img src="assets/stunnel_first_markovian_iteration.gif" alt="My image" width="300">
+</p>
 
 ### Remarks
 - The original crowd navigation costs used in GSBM do not work within the TSBM setting: this is due

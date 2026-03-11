@@ -43,8 +43,7 @@ def get_state_cost(args):
     if state_cost_tag == ZERO:
         V = ZeroStateCost()
     elif state_cost_tag == QUADRATIC:
-        V = QuadraticStateCost(cond_sampler_name=args.cond_sampler_name,
-                               dim=args.dim,
+        V = QuadraticStateCost(dim=args.dim,
                                t_final=args.T,
                                cost_std=args.quad_cost.cost_std,
                                y_times=args.quad_cost.y_times,
@@ -52,14 +51,15 @@ def get_state_cost(args):
                                y_cfg=args.quad_cost.y_cfg,
                                attr=args.quad_cost.attr,
                                ent=args.quad_cost.ent,
-                               cgst=args.quad_cost.cgst
+                               cgst=args.quad_cost.cgst,
+                               num_s_per_t=args.num_s_per_t
                                )
     elif state_cost_tag in [GMM, STUNNEL, VNECK, DRUNKEN_SPIDER]:
-        V = CrowdNavStateCost(cond_sampler_name=args.cond_sampler_name,
-                              cost_name=state_cost_tag,
+        V = CrowdNavStateCost(cost_name=state_cost_tag,
                               obs=args.crowd_navig_cost.obs,
                               ent=args.crowd_navig_cost.ent,
-                              cgst=args.crowd_navig_cost.cgst)
+                              cgst=args.crowd_navig_cost.cgst,
+                              num_s_per_t=args.num_s_per_t)
     return V
 
 
@@ -88,7 +88,8 @@ def get_model(args):
 
 def get_optimizer(net, args):
     lr = args.sbm_lr
-    return torch.optim.Adam(net.parameters(), lr=lr)
+    optimizer = torch.optim.Adam(net.parameters(), lr=lr)
+    return optimizer
 
 
 # Dataset

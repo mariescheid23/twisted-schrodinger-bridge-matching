@@ -40,7 +40,6 @@ class GaussianSB:
         super().__init__()
         self.device = args.device
 
-        self.scale_cost_by_sigma = args.scale_cost_by_sigma
         self.sigma = args.sigma
         self.t_final = args.T
 
@@ -51,9 +50,9 @@ class GaussianSB:
 
         self.t_sample = t_sample
         self.cost_std = cost_std
-        self.y = y
+        self.y = y.to(self.device)
 
-        self.generator = torch.Generator()
+        self.generator = torch.Generator(device=self.device)
         self.generator.manual_seed(args.seed)
 
         self.dim = args.dim
@@ -63,11 +62,10 @@ class GaussianSB:
         """
         Returns float.
         """
-        scale = self.sigma ** 2 if self.scale_cost_by_sigma else 1.0
         sig_0_T_sq = self.sigma ** 2 * (self.t_final - self.t_sample)
         sig_0_T_sq += self.sigma ** 2 * self.cost_std ** 2 * self.t_sample / (
-                self.cost_std ** 2 + scale * self.t_sample)
-        alpha = self.cost_std ** 2 / (self.cost_std ** 2 + scale * self.t_sample)
+                self.cost_std ** 2 + self.t_sample)
+        alpha = self.cost_std ** 2 / (self.cost_std ** 2 + self.t_sample)
         return (-sig_0_T_sq + math.sqrt(sig_0_T_sq ** 2 + 4 * alpha ** 2 * self.var_0 * self.var_1)) / (2. * alpha)
 
     def sample_x1_given_x0(self, x0):
@@ -94,8 +92,7 @@ class GaussianSB:
         dict['vars]: (T,D) -> constant vars on the diagonal
         """
         t = t.unsqueeze(-1)
-        scale = self.sigma ** 2 if self.scale_cost_by_sigma else 1.0
-        total_var = self.t_final * self.cost_std ** 2 + scale * self.t_sample * (self.t_final - self.t_sample)
+        total_var = self.t_final * self.cost_std ** 2 + self.t_sample * (self.t_final - self.t_sample)
         mask = t <= self.t_sample
 
         # 1. compute means
@@ -104,15 +101,15 @@ class GaussianSB:
         coeff_0_plus = self.cost_std ** 2 * (self.t_final - t) / total_var
         coeff_1_plus = (t - self.t_sample) / (self.t_final - self.t_sample)
         coeff_1_plus += coeff_0_plus * self.t_sample / (self.t_final - self.t_sample)
-        const_plus = scale * self.t_sample * (self.t_final - t) * self.y.mean(dim=0) / total_var
-        mean_t_plus = coeff_0_plus * self.mu_0 + coeff_1_plus * self.mu_1 + const_plus
+        const_plus =  self.t_sample * (self.t_final - t) * self.y.to('cpu').mean(dim=0) / total_var
+        mean_t_plus = coeff_0_plus * self.mu_0.to('cpu') + coeff_1_plus * self.mu_1.to('cpu') + const_plus
 
         # t_minus: t <= t_sample
         coeff_1_minus = self.cost_std ** 2 * t / total_var
         coeff_0_minus = (self.t_sample - t) / self.t_sample
         coeff_0_minus += (self.t_final - self.t_sample) * coeff_1_minus / self.t_sample
-        const_minus = scale * (self.t_final - self.t_sample) * t * self.y.mean(dim=0) / total_var
-        mean_t_minus = coeff_0_minus * self.mu_0 + coeff_1_minus * self.mu_1 + const_minus
+        const_minus =  (self.t_final - self.t_sample) * t * self.y.to('cpu').mean(dim=0) / total_var
+        mean_t_minus = coeff_0_minus * self.mu_0.to('cpu') + coeff_1_minus * self.mu_1.to('cpu') + const_minus
 
         all_means = mean_t_minus * mask + mean_t_plus * (~mask)
 
@@ -139,21 +136,20 @@ class GaussianSB:
 
 
 class QuadraticCondDistr(torch.nn.Module):
-    def __init__(self, t_final, sigma, scale_cost_by_sigma, cost_std, t_sample, y, x0, x1):
+    def __init__(self, t_final, sigma, cost_std, t_sample, y, x0, x1):
         super().__init__()
         self.t_final = t_final
         self.sigma = sigma
-        self.scale_cost_by_sigma = scale_cost_by_sigma
 
         self.cost_std = cost_std
         self.t_sample = t_sample
         assert 0 < t_sample < t_final
-        self.y = y  # observations at time t_sample : (K, D)
 
         self.x0 = x0
         self.x1 = x1
         B, D = self.x0.shape
         assert self.x1.shape == (B, D)
+        self.y = y.to(x0.device)  # observations at time t_sample : (K, D)
 
         self.mean_t_sample = self.get_mean_t_sample()
         self.var_t_sample = self.get_var_t_sample()
@@ -163,19 +159,17 @@ class QuadraticCondDistr(torch.nn.Module):
 
     def get_var_t_sample(self):
         """Returns the variance of Q^V_{t_sample|0,T} --> float."""
-        scale = self.sigma ** 2 if self.scale_cost_by_sigma else 1.0
-        total_var = self.t_final * self.cost_std ** 2 + scale * self.t_sample * (self.t_final - self.t_sample)
+        total_var = self.t_final * self.cost_std ** 2 + self.t_sample * (self.t_final - self.t_sample)
         var = self.sigma ** 2 * self.cost_std ** 2 * self.t_sample * (self.t_final - self.t_sample)
         var /= total_var
         return var
 
     def get_mean_t_sample(self):
         """Returns the mean of Q^V_{t_sample|0,T}(.|x0,x1) -> (B,D)"""
-        scale = self.sigma ** 2 if self.scale_cost_by_sigma else 1.0
-        total_var = self.t_final * self.cost_std ** 2 + scale * self.t_sample * (self.t_final - self.t_sample)
+        total_var = self.t_final * self.cost_std ** 2 +  self.t_sample * (self.t_final - self.t_sample)
         mean = self.cost_std ** 2 * self.t_sample * self.x1 + self.cost_std ** 2 * (
                 self.t_final - self.t_sample) * self.x0
-        mean += scale * self.t_sample * (self.t_final - self.t_sample) * self.y.mean(dim=0)
+        mean += self.t_sample * (self.t_final - self.t_sample) * self.y.mean(dim=0)
         mean /= total_var
         return mean
 

@@ -9,13 +9,13 @@ dim: 2
 # data 
 dataset:
   load_data: False
-  data_name: gaussian
-  mu_0: [-5., -5.]
-  mu_1: [5., 5.]
+  data_name: gmm
+  mu_0: [[-10., -10.], [-10., 10.]]
+  mu_1: [[10., -10.], [5., 10.]]
   var_0: 0.5
   var_1: 0.5
-  dataset_size: 8192
+  dataset_size: 2048
   test_dataset_size: 2048
 
 plot:
-  lim: 10 # x in [-lim, lim], y in [-lim, lim]
+  lim: 15 # x in [-lim, lim], y in [-lim, lim]

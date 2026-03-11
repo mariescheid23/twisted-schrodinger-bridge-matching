@@ -4,6 +4,7 @@ from .time_embedding import get_timestep_embedding
 
 
 class ScoreNetwork(torch.nn.Module):
+    """Same Score Network as in GSBM."""
     def __init__(self, data_dim, hidden_dim=128, num_hidden_layers=2, time_embed_dim=128, step_scale=1000,
                  activate_final=False, activation_fn=torch.nn.functional.silu):
         super().__init__()

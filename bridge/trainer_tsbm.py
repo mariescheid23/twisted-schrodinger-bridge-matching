@@ -54,9 +54,9 @@ class TSBM:
         self.batch_size = int(self.args.batch_size)
         self.loss_scale = self.args.loss_scale
         self.grad_clipping = self.args.grad_clipping
-        self.scale_cost_by_sigma = self.args.scale_cost_by_sigma
         self.num_epochs = int(self.args.num_epochs)
         self.num_iter = (self.len_ds * self.num_epochs) // self.batch_size
+        self.loss_param = self.args.loss_param
 
         print('Num SGD iterations per Markovian projection training:', self.num_iter)
 
@@ -157,7 +157,7 @@ class TSBM:
             self.disc_cost_times = self.V.y_times
             self.K = self.V.K
             self.discrete_cfg = {'cost_times': self.disc_cost_times, 'num_cost_times': self.K}
-            print('cgf', self.discrete_cfg)
+            print('cfg', self.discrete_cfg)
 
     def build_checkpoints(self):
         self.first_pass = True  # Load and use checkpointed networks during first pass
@@ -306,8 +306,8 @@ class TSBM:
         return t_space
 
     def build_cache_dataloader(self, forward_or_backward, n, first_it=False):
-        """Given a conditional sampler type (Spline or MCMC),
-        builds a cache dataloader over the initial and final datasets used in training of Markovian projection
+        """
+        Builds a cache dataloader over the initial and final datasets used in training of Markovian projection
         in direction forward_or_backward at iteration n."""
 
         sample_direction, _ = self.compute_prev_it(forward_or_backward, n)
@@ -344,7 +344,13 @@ class TSBM:
                 with torch.no_grad():
                     x_t, _, _ = self.langevin.sample_sde(x_start, sample_net, sample_direction, self.N,
                                                          self.sde_ts, self.dt, self.control_point_indexes)
-                # Put the trajectory forward in time
+                # Update the terminal state with the output of SDE simulation
+                if sample_direction == 'f':
+                    x1 = x_t[:, -1]
+                else:
+                    x0 = x_t[:, -1]
+
+                # Put the trajectory forward in time if needed
                 if sample_direction == "b":
                     x_t = torch.flip(x_t, dims=[1])
 
@@ -368,6 +374,7 @@ class TSBM:
         self.clear()
 
     def train(self):
+        """Global function for IMF training."""
         for n in range(self.checkpoint_it, self.n_imf + 1):
             other_dir = 'f' if self.checkpoint_pass == 'b' else 'b'
             if n == self.checkpoint_it:
@@ -379,16 +386,17 @@ class TSBM:
                 self.imf_iter(self.args.fb_sequence[1], n)
 
     def get_train_continuous_times(self, fb):
-        """ Designed for continuous time state cost functions.
+        """ Designed for continuous time state cost functions (and zero state cost).
 
-        Returns sampled times to compute the Markovian projection loss in direction forward_or_backward:
+        Returns sampled times to compute the Markovian projection loss in direction fb:
         - t: (batch_size, 1)
-        - s: (batch_size, num_s_per_t, 1)  -> None if self.sample_s is None
+        - s: (batch_size, num_s_per_t, 1)  -> None if self.sample_s is false (zero state cost)
         - mask_s_t: None
         """
         # uniform sampling on (2*eps,T-2*eps)
-        t = (self.T - 4 * self.eps) * torch.rand((self.batch_size, 1), device=self.device) + 2 * self.eps
-        t_ = t.view(t.shape[0], 1, 1)
+        t = (self.T - 4 * self.eps) * torch.rand((self.batch_size, 1),
+                                                 device=self.device) + 2 * self.eps  # (batch_size, 1)
+        t_ = t.view(self.batch_size, 1, 1)
         if fb == 'f' and self.sample_s:
             # uniform sampling on (t+eps,T-eps)
             s = (self.T - t_ - 2 * self.eps) * torch.rand((self.batch_size, self.num_s_per_t, 1),
@@ -408,10 +416,10 @@ class TSBM:
 
         Returns sampled times to compute the Markovian projection loss in direction fb:
         - t: (batch_size, 1)
-        - index_s: (batch_size, K, 1)  -> indexes of all cost times or None if self.sample_s is None
-        - mask_s_t: (batch_size, K, 1) -> None if self.sample_s is None
+        - index_s: (batch_size, K, 1)  -> indexes of all cost times or None if self.sample_s is false
+        - mask_s_t: (batch_size, K, 1) -> mask that translates (s>t) or (s<t) or None if self.sample_s is false
 
-        Note: only times index_s[mask_s_t] correspond to truthful cost times.
+        Note: only times index_s[mask_s_t] correspond to cost times taken into account in the loss.
         """
         assert self.disc_cost_times is not None
 
@@ -424,40 +432,17 @@ class TSBM:
             index_s = torch.arange(self.K).view(1, self.K).expand(self.batch_size, -1)  # (batch_size, K)
             mask_s_t = cost_times_ >= t_ + self.eps if fb == 'f' else cost_times_ <= t_ - self.eps  # (batch_size, K)
 
-            # BELOW : Random selection of cost times (OLD)
-            # total_s = mask.sum(dim=1)  # (batch_size,): the number of possible s to be chosen for each t -> int
-            # mask_s_t = total_s > 0  # (batch_size,): can we choose some s for each t ? -> boolean
-
-            # if fb == 'f':
-            #     upper_s = self.K * torch.ones((self.batch_size,), device=self.device, dtype=torch.int64)  # -> int
-            #     low_s = self.K - total_s  # (batch_size,): first index of s -> between 0 and K (K = no s can be chosen)
-            #     low_s_reg = (self.K - 1) * torch.ones((self.batch_size,), device=self.device, dtype=torch.int64)
-            #     low_s = torch.min(low_s, low_s_reg)  # (batch_size,): between 0 and K-1 -> int
-            # uniform sampling among the cost times > t
-            # else:
-            #     low_s = torch.zeros((self.batch_size,), device=self.device, dtype=torch.int64)  # -> int
-            #     upper_s = total_s  # (batch_size,): last index of s + 1 -> between 0 (no s can be chosen) and K
-            #     upper_s_reg = torch.ones((self.batch_size,), device=self.device, dtype=torch.int64)
-            #     upper_s = torch.max(upper_s, upper_s_reg)  # (batch_size,): between 1 and K -> int
-            #    # uniform sampling among the cost times < t
-
-            # index_s = torch.concatenate(
-            #     [torch.randint(low, high, (1,), device=self.device) for low, high in
-            #      zip(low_s, upper_s)])  # (batch_size,)
-            # s = self.disc_cost_times[index_s]  # (batch_size,)
-
             if fb == 'f':
                 assert (t_ - cost_times_)[mask_s_t].max() < 0
             else:
                 assert (t_ - cost_times_)[mask_s_t].min() > 0
 
-            t = t.unsqueeze(-1)
             index_s = index_s.unsqueeze(-1)
             mask_s_t = mask_s_t.unsqueeze(-1)
         else:
             index_s = None
             mask_s_t = None
-        return t, index_s, mask_s_t
+        return t.unsqueeze(-1), index_s, mask_s_t
 
     def imf_iter(self, forward_or_backward, n):
         """Markovian projection in direction forward_or_backward at iteration n."""
@@ -484,7 +469,8 @@ class TSBM:
 
         for i in bar_iter:
 
-            if (i == step) or ((i - 1) % ((self.len_ds * int(self.args.cache_refresh_stride)) // self.batch_size) == 0):
+            if (i == step) or ((not self.first_pass) and (i - 1) % (
+                    (self.len_ds * int(self.args.cache_refresh_stride)) // self.batch_size) == 0):
                 torch.cuda.empty_cache()
                 self.build_cache_dataloader(forward_or_backward, n, first_it)
 
@@ -504,12 +490,14 @@ class TSBM:
                 # s: (batch_size, K, 1) -> here, s is a tensor of indexes
                 # mask_s_t: (batch_size, K, 1)
             else:
+                # this includes zeros state cost
                 t, s, mask_s_t = self.get_train_continuous_times(forward_or_backward)
                 # t: (batch_size, 1)
                 # s: (batch_size, num_s_per_t, 1) -> here, s is a tensor of times
                 # mask_s_t: None
 
-            imf_loss = self.get_train_loss(batch, t, s, mask_s_t, forward_or_backward, sample_direction, first_it)
+            imf_loss, imf_loss_var = self.get_train_loss(batch, t, s, mask_s_t, forward_or_backward, sample_direction,
+                                                         first_it)
             self.accelerator.backward(imf_loss)
 
             if self.grad_clipping:
@@ -522,10 +510,11 @@ class TSBM:
                 metrics = {'fb': forward_or_backward,
                            'imf_iter': n,
                            'imf_loss': imf_loss,
+                           'imf_loss_var': imf_loss_var,
                            'grad_norm': total_norm}
                 self.logger.log_metrics(metrics, step=self.compute_current_step(i, n))
 
-            bar_iter.set_description(f"IMF loss={imf_loss}")
+            bar_iter.set_description(f"IMF loss={imf_loss}, IMF loss var={imf_loss_var}")
 
             self.optimizer[forward_or_backward].step()
             self.optimizer[forward_or_backward].zero_grad(set_to_none=True)
@@ -588,7 +577,7 @@ class DSBM(TSBM):
         self.build_control_times()
 
         # Build Langevin sampler
-        self.langevin = Twisted_BM_ZeroCost(self.T, self.sigma, self.shape_x, self.device)
+        self.langevin = Twisted_BM_ZeroCost(self.T, self.sigma, self.shape_x, self.loss_param, self.device)
 
     def fit_conditional_sampler(self, x0, x1, x_t, control_point_times, fb, n, first_it, index_batch):
         """
@@ -640,6 +629,7 @@ class DSBM(TSBM):
 
         Returns:
         - imf_loss: scalar
+        - imf_loss_var : scalar
          """
         assert s is None and mask_s_t is None
         x0, x1 = batch['x0'], batch['x1']
@@ -650,17 +640,19 @@ class DSBM(TSBM):
         pred = self.net[fb](z_t, t)
 
         # Define loss rescaling
-        if self.loss_scale and fb == 'f':
+        if self.loss_param == 'velocity' and self.loss_scale and fb == 'f':
             loss_scale = torch.sqrt(1. + self.sigma ** 2 * (t / self.T) / (self.T - t))
-        elif self.loss_scale and fb == 'b':
+        elif self.loss_param == 'velocity' and self.loss_scale and fb == 'b':
             loss_scale = torch.sqrt(1. + self.sigma ** 2 * (1. - t / self.T) / t)
         else:
             loss_scale = 1.
 
         # Compute IMF loss
-        imf_loss = F.mse_loss(pred / loss_scale, target / loss_scale)
-
-        return imf_loss
+        sq_errors = ((pred - target) / loss_scale) ** 2
+        imf_loss = sq_errors.mean()
+        # we also compute the variance per batch
+        imf_loss_var = sq_errors.mean(dim=tuple(range(-len(self.shape_x), 0))).var(unbiased=False).detach()
+        return imf_loss, imf_loss_var
 
 
 class TSBM_Spline(TSBM):
@@ -683,14 +675,14 @@ class TSBM_Spline(TSBM):
         assert self.vi_loss in ['ours', 'gsbm']
         if self.vi_loss == 'gsbm':
             self.loss_scale = False
-            self.num_s_per_t=1
+            self.num_s_per_t = 1
 
         # Build control times
         self.build_spline_control_times()
 
         # Build Langevin sampler
-        self.langevin = Twisted_BM_GeneralCost(self.V, self.vi_loss, self.scale_cost_by_sigma, self.T, self.sigma,
-                                               self.shape_x, self.device)
+        self.langevin = Twisted_BM_GeneralCost(self.V, self.vi_loss, self.T, self.sigma,
+                                               self.shape_x, self.loss_param, self.device)
 
     def build_spline_control_times(self):
         # Build control times for spline means
@@ -708,7 +700,7 @@ class TSBM_Spline(TSBM):
         - ds: step-size used for SDE gpath integration
 
         --> z_t: (B, dim)
-        --> z_s: (B*S, dim): if self.vi_loss=='gsbm', tensor of zeros
+        --> z_s: (B,S, dim): if self.vi_loss=='gsbm', S=1 and tensor empty
         """
         b = self.batch_size
         b_s, S = s.shape
@@ -720,9 +712,8 @@ class TSBM_Spline(TSBM):
         # 2. Sampling zs
         if self.vi_loss == 'ours':
             z_s = gpath.sample_sde(t, z_t, s, ds, fb).detach()  # (b,S,dim)
-            z_s = z_s.reshape((b * S, *self.shape_x))
         else:
-            z_s = torch.zeros((b * S, *self.shape_x), device=self.device)  # (b*S,dim)
+            z_s = torch.empty((b, S, *self.shape_x), device=self.device)  # (b,S,dim)
         return z_t, z_s
 
     def fit_conditional_sampler(self, x0, x1, x_t, control_point_times, fb, n, first_it, index_batch):
@@ -748,17 +739,16 @@ class TSBM_Spline(TSBM):
         gpath = gpath_lib.EndPointGaussianPath(t=control_point_times, xt=x_t, s=self.control_std_times, ys=std_s,
                                                sigma=self.sigma, t_final=self.T, basedrift=basedrift,
                                                device=self.device)
+        gpath.train()
 
         # Optimize the spline
-        loss_fn = gpath_lib.build_loss_fn(gpath=gpath, sigma=self.sigma, V=self.V,
-                                          scale_cost_by_sigma=self.scale_cost_by_sigma,
-                                          discrete_setting=self.discrete_cfg)
+        loss_fn = gpath_lib.build_loss_fn(gpath=gpath, V=self.V, discrete_setting=self.discrete_cfg)
         with torch.enable_grad():
             vi_results = gpath_lib.fit(ccfg=self.args.spline, gpath=gpath, fb=fb, loss_fn=loss_fn,
                                        cost_name=self.args.cost_name, discrete_cfg=self.discrete_cfg,
                                        first_it=first_it, eps=self.eps, verbose=True)
 
-        # Save the plots
+        # Save the plots in 2D
         self.plotter.plot_gpath_2d(vi_results, n, fb, index_batch)
 
         # Build output
@@ -786,15 +776,17 @@ class TSBM_Spline(TSBM):
 
         Returns:
         - imf_loss: scalar
+        - imf_loss_var: scalar
          """
         x0, x1 = batch['x0'], batch['x1']
 
-        # Create the variational approximation path on th batch
+        # Create the variational approximation path on the batch
         control_point_times = self.get_control_point_times(sample_direction, first_it)
         basedrift = BrownianBridgeDrift() if self.vi_loss == 'ours' else ZeroBaseDrift()
         gpath = gpath_lib.EndPointGaussianPath(t=control_point_times, xt=batch['mean_xt'], s=self.control_std_times,
                                                ys=batch['gamma_xs'], sigma=self.sigma, t_final=self.T,
                                                basedrift=basedrift, device=self.device)
+        gpath.eval()
 
         B, S = s.shape[:2]
         assert t.shape == (B, 1) and x0.shape[0] == x1.shape[0] == B
@@ -804,49 +796,39 @@ class TSBM_Spline(TSBM):
         # Get the s times
         if mask_s_t is not None:
             s_times = self.disc_cost_times[s] * mask_s_t + t_ * (~mask_s_t)  # (B,S,1)
-            # if no truthful s time, we set s_time to t by default
-            mask_s_t = mask_s_t.view(B * S)  # (B,S)
+            # if no corresponding s time with mask, we set s_time to t by default
         else:
             s_times = s  # (B,S,1)
+        assert s_times.shape == (B, S, 1)
 
         # Sample from gpath
         z_t, z_s = self.get_train_samples_from_spline(t.squeeze(-1), s_times.squeeze(-1), fb, gpath)
-        # in the discrete time case: z_s=z_t if no truthful s time
-        assert z_t.shape == (B, *self.shape_x) and z_s.shape == (B * S, *self.shape_x)
-
-        s = s.reshape(B * S, 1)
-        t_ = t_.reshape(B * S, 1)
-        s_times = s_times.reshape(B * S, 1)
-
-        minus_ones = (-1,) * len(self.shape_x)
-        x0 = x0.unsqueeze(1).expand(-1, S, *minus_ones).reshape(B * S, *self.shape_x)
-        x1 = x1.unsqueeze(1).expand(-1, S, *minus_ones).reshape(B * S, *self.shape_x)
-        z_t_ = z_t.unsqueeze(1).expand(-1, S, *minus_ones).reshape(B * S, *self.shape_x)
+        # in the discrete time case: z_s=z_t if no corresponding s time
+        assert z_t.shape == (B, *self.shape_x) and z_s.shape == (B, S, *self.shape_x)
 
         # Compute the target and the prediction
-        target = self.langevin.get_train_target_from_cond_sampler(x0, x1, z_t_, z_s, t_, s, s_times, mask_s_t, fb, gpath)
-        pred = self.net[fb](z_t, t).unsqueeze(1).expand(-1, S, *minus_ones).reshape(B * S, *self.shape_x)
-        assert target.shape == pred.shape == (B * S, *self.shape_x)
+        target = self.langevin.get_train_target_from_cond_sampler(x0, x1, z_t, z_s, t, s, s_times, mask_s_t,
+                                                                  fb, gpath)
+        pred = self.net[fb](z_t, t)
+        if self.vi_loss == 'ours':
+            # expand pred to B*S
+            minus_ones = (-1,) * len(self.shape_x)
+            pred = pred.unsqueeze(1).expand(-1, S, *minus_ones).reshape(B * S, *self.shape_x)
+        assert target.shape == pred.shape
 
         # Define loss rescaling
-        gamma_points = gpath.gamma(t.squeeze(-1))[torch.arange(self.batch_size), torch.arange(self.batch_size)]
-        if self.loss_scale and fb == 'f':
-            loss_scale = torch.sqrt(1. + (gamma_points / (self.T - t)) ** 2)
-            loss_scale = loss_scale.unsqueeze(1).expand(-1, S, -1).reshape(B * S, 1)
-        elif self.loss_scale and fb == 'b':
-            loss_scale = torch.sqrt(1. + (gamma_points / t) ** 2)
-            loss_scale = loss_scale.unsqueeze(1).expand(-1, S, -1).reshape(B * S, 1)
+        t_ = t_.reshape(B * S, 1)
+        if self.loss_param == 'velocity' and self.loss_scale and fb == 'f':
+            loss_scale = torch.sqrt(1. + self.sigma ** 2 * (t_ / self.T) / (self.T - t_))
+        elif self.loss_param == 'velocity' and self.loss_scale and fb == 'b':
+            loss_scale = torch.sqrt(1. + self.sigma ** 2 * (1. - t_ / self.T) / t_)
         else:
             loss_scale = 1.
 
         # Compute IMF loss
-        imf_loss = F.mse_loss(pred / loss_scale, target / loss_scale)
+        sq_errors = ((pred - target) / loss_scale) ** 2
+        imf_loss = sq_errors.mean()
+        # we also compute the variance per batch
+        imf_loss_var = sq_errors.mean(dim=tuple(range(-len(self.shape_x), 0))).var(unbiased=False).detach()
 
-        return imf_loss
-
-
-class TSBM_MCMC(TSBM):
-    def __init__(self, init_ds, final_ds, test_init_ds, test_final_ds, shape_x, args, accelerator=None):
-        super().__init__(init_ds, final_ds, test_init_ds, test_final_ds, shape_x, args, accelerator)
-
-        self.cond_sampler_name = 'mcmc'
+        return imf_loss, imf_loss_var

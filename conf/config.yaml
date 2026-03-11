@@ -5,13 +5,13 @@ defaults:
   # - launcher: slurm_gpu
   - job
   - model: basic
-  - setting: stunnel # dsbm_toy, stunnel, vneck, gmm, drunken_spider, gaussian_generalized, gaussian_sb
-  - cond_sampler: spline # spline, mcmc
+  - setting: stunnel # dsbm_toy // drunken_spider, gmm, stunnel, vneck // gaussian_generalized, gaussian_sb
+  - cond_sampler: spline # spline, mcmc (not implemented yet)
   # - override hydra/launcher: submitit_slurm
 
 name: ${setting_name}
 run: 0
-seed: 42
+seed: 0
 use_default_wandb_name: False
 wandb_id: null # leave as null for wandb to assign this
 
@@ -21,14 +21,14 @@ CSV_log_dir: ./
 log_stride: 100               # every ... out of the nb of SGD iterations, log the metric
 test_stride: 100              # every ... out of the nb of SGD iterations, save ckpt, plot & do test_metrics
 
-## Test setting
+## Test setting (to compute metrics)
 test_batch_size: 512
-test_num_steps: 1000 # = NFE
-log_num_times: 100   # nb of timesteps to be saved for test loss computation (>1 and <= test_num_steps+1)
+test_num_steps: 200  # nb of timesteps used at eval simulation (take it large)
+log_num_times: 200   # nb of timesteps to be saved for test loss computation (>1 and <= test_num_steps+1) (take it large)
 
 ## Plot setting
 plot_npar: 256     # nb of particles to be plotted
-plot_num_times: 50 # nb of timesteps to be used for plot (>1 and <= log_num_times)
+plot_num_times: 20 # nb of timesteps to be used for plot (>1 and <= log_num_times)
 make_gif: True
 plot_boundary: True
 
@@ -51,17 +51,14 @@ optimizer_checkpoint_f: ${checkpoint_dir}/
 optimizer_checkpoint_b: ${checkpoint_dir}/
 
 ## Device
-device: cpu
+device: mps
 num_workers: 0
 pin_memory: False
 
 ## SB setting
 T: 2.
-eps: 1e-5  # threshold for time boundaries
+eps: 1e-3  # threshold for time boundaries
 sigma: 1.
-scale_cost_by_sigma: False
-# if True, the objective function is int_0^T E[0.5*||u_t(X_t)||^2 + \sigma^2 V_t(X_t)]
-# if False, the objective function is int_0^T E[0.5*||u_t(X_t)||^2 + V_t(X_t)]
 
 ## IMF setting
 outer_iters: 10 # 1 outer iteration = f and b
@@ -70,14 +67,15 @@ first_coupling: ind # no other option for TSBM
 
 ## Markovian projection setting
 train_num_steps: 100      # size of SDE discretization
-batch_size: 32
-num_s_per_t: 4 # activated for continuous time cost functions
-num_epochs: 40 # 10-100
+batch_size: 128
+num_s_per_t: 8 # activated for only for continuous time cost functions (except 'gsbm' setting)
+num_epochs: 300 # comparison with GSBM : 3000 epochs for dataset of size 2500
 sbm_lr: 3e-4
 use_prev_net: True
 grad_clipping: False
 grad_clip: 1.0
-loss_scale: True
+loss_param: 'velocity' # 'velocity', 'denoiser'
+loss_scale: True # not active if 'denoiser' or 'gsbm'
 
 ## Cache setting -> conditional sampler updating
 cache_batch_size: 1024   # batch size for conditional sampler fitting

@@ -2,7 +2,7 @@ import torch
 import hydra
 import os
 
-from bridge.trainer_tsbm import TSBM_Spline, TSBM_MCMC, DSBM
+from bridge.trainer_tsbm import TSBM_Spline, DSBM
 from bridge.runners.config_getters import get_train_and_test_datasets
 from accelerate import Accelerator
 
@@ -25,8 +25,6 @@ def run(args):
         imf = DSBM(init_ds, final_ds, test_init_ds, test_final_ds, shape_x, args, accelerator=accelerator)
     elif args.cond_sampler_name == SPLINE_SAMPLER:
         imf = TSBM_Spline(init_ds, final_ds, test_init_ds, test_final_ds, shape_x, args, accelerator=accelerator)
-    elif args.cond_sampler_name == MCMC_SAMPLER:
-        imf = TSBM_MCMC(init_ds, final_ds, test_init_ds, test_final_ds, shape_x, args, accelerator=accelerator)
 
     accelerator.print(accelerator.state)
     accelerator.print(imf.net['f'])

@@ -64,7 +64,7 @@ def plot_2D_scatter(ax, x, label=None, s=2, c=None, color=None, zorder=0, marker
     if title:
         ax.set_title(title)
     if label:
-        ax.legend()
+        ax.legend(loc="upper right")
 
 
 def make_gif(plot_paths, output_directory='./gif', gif_name='gif'):
@@ -94,7 +94,6 @@ class Plotter(object):
         self.dt = self.imf.test_dt
         self.T = self.args.T
         self.sigma = self.args.sigma
-        self.scale_cost_by_sigma = self.args.scale_cost_by_sigma
 
         if self.imf.accelerator.is_main_process:
             os.makedirs(im_dir, exist_ok=True)
@@ -410,7 +409,7 @@ class AllTimeStateCostPlotter(Plotter):
         all_pred: (B,T,D)
         ts: (T,)
         """
-        return compute_kl_path_metric(all_x, all_pred, ts, self.sigma, self.V, self.scale_cost_by_sigma)
+        return compute_kl_path_metric(all_x, all_pred, ts, self.V)
 
 
 class SparseTimeStateCostPlotter(Plotter):
@@ -431,13 +430,13 @@ class SparseTimeStateCostPlotter(Plotter):
         all_pred: (B,T,D)
         ts: (T,)
         """
-        return compute_kl_path_metric_discrete(all_x, all_pred, ts, self.sigma, self.V, self.scale_cost_by_sigma)
+        return compute_kl_path_metric_discrete(all_x, all_pred, ts, self.V)
 
 
 class GaussianSBPlotter(SparseTimeStateCostPlotter):
     def __init__(self, imf, args, im_dir='./im', gif_dir='./gif'):
         super().__init__(imf, args, im_dir, gif_dir)
-        self.path_metric_keys = ['gaussian_kl_mean', 'error_cov']
+        self.path_metric_keys = ['gaussian_kl_mean', 'error_cov', 'control_cost', 'state_cost', 'total_cost']
 
         assert self.V.K == 1, 'The Gaussian SB setting is only valid with one set of prior samples.'
         self.t_sample = self.V.y_times[0].item()
@@ -447,12 +446,12 @@ class GaussianSBPlotter(SparseTimeStateCostPlotter):
         self.bridge = GaussianSB(args, self.t_sample, self.cost_std, self.y)
         self.cov_0_T = self.bridge.cov_0_T
 
-        self.langevin = Twisted_BM(self.T, self.sigma, (self.args.dim,), self.args.device)
+        self.langevin = Twisted_BM(self.T, self.sigma, (self.args.dim,), self.args.loss_param, self.args.device)
 
         # plotting the ground truth
         print('Plotting ground truth...')
-        #self.plot_ground_truth('f')
-        #self.plot_ground_truth('b')
+        self.plot_ground_truth('f')
+        self.plot_ground_truth('b')
         print('Plotting ground truth: DONE')
 
     def compute_path_metrics(self, all_x, all_pred, ts):
@@ -464,8 +463,8 @@ class GaussianSBPlotter(SparseTimeStateCostPlotter):
         B, T, D = all_x.shape
 
         # Gaussian KL metric averaged on timesteps ts
-        sample_means = all_x.mean(dim=0)
-        sample_vars = all_x.var(dim=0)
+        sample_means = all_x.mean(dim=0).to('cpu')
+        sample_vars = all_x.var(dim=0).to('cpu')
 
         true_mean_and_vars = self.bridge.get_SB_means_and_vars(ts)
         true_means = true_mean_and_vars['means']
@@ -477,6 +476,9 @@ class GaussianSBPlotter(SparseTimeStateCostPlotter):
         x0_, x1_ = x0 - x0.mean(dim=0), x1 - x1.mean(dim=0)
         sample_cov = batched_cov(x0_, x1_).sum(dim=0) / (B - 1)
         metrics["error_cov"] = ((sample_cov - self.cov_0_T) ** 2).sum().item()
+
+        # Path metrics
+        metrics.update(compute_kl_path_metric_discrete(all_x, all_pred, ts, self.V))
         return metrics
 
     def plot_ground_truth(self, fb):
@@ -491,7 +493,7 @@ class GaussianSBPlotter(SparseTimeStateCostPlotter):
             x_final = self.bridge.sample_x0_given_x1(x_start)
             x0, x1 = x_final, x_start
 
-        twisted_BB = QuadraticCondDistr(self.T, self.sigma, self.scale_cost_by_sigma, self.cost_std, self.t_sample,
+        twisted_BB = QuadraticCondDistr(self.T, self.sigma, self.cost_std, self.t_sample,
                                         self.y, x0, x1)
         eval_sde_drift = twisted_BB.eval_sde_drift_forward if fb == 'f' else twisted_BB.eval_sde_drift_backward
 

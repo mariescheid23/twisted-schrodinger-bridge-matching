@@ -4,6 +4,7 @@ import copy
 import numpy as np
 import torch
 from tqdm import trange
+import matplotlib.pyplot as plt
 
 from .interp1d import *
 
@@ -153,6 +154,7 @@ class EndPointGaussianPath(torch.nn.Module):
         t: (B,)
         zt: (B, dim)
         s: (B,S) -> multiple arrival times per each (t,z_t), can have the same value as t
+                 -> B*S different times
 
         Sample in the direction fb from time t to s, starting from zt, with uniform step size given by dt.
         --> zs: (B, S, dim)
@@ -177,6 +179,7 @@ class EndPointGaussianPath(torch.nn.Module):
             else:
                 tstart = (self.t_final - t).clone()
                 tend = (self.t_final - s).clone()
+                # we flip the times to always have tstart < tend
             t_curr = tstart.clone()  # (b*S,)
             for i in range(max_N):
                 mask = t_curr + dt < tend
@@ -185,14 +188,12 @@ class EndPointGaussianPath(torch.nn.Module):
                 # case 1: true and t_curr < tend -> move from dt
                 # case 2: false and t_curr < tend -> move from the diff
                 # case 3: false and t_curr=tend -> do not move
-                # z_batch = z.view(b, 1, 1, dim).expand(-1, -1, b, -1)
                 z_batch = z.unsqueeze(1).expand(-1, b, -1, dim).reshape(b, 1, b * S, dim)
                 # z_batch of shape (b,1,b*S,dim)
                 t_eval = self.t_final - t_curr if fb == 'b' else t_curr
                 pred = self.drift(t_eval, z_batch, fb).detach()
                 # pred of shape (b,1,b*S,dim)
                 pred = pred.expand(-1, S, -1, -1).reshape(b * S, b * S, dim)
-                # pred = pred[torch.arange(b), 0, torch.arange(b)]
                 pred = pred[torch.arange(b * S), torch.arange(b * S)].reshape(b, S, dim)
                 # pred of shape (b,S,dim)
                 z = z + pred * actual_dt
@@ -307,14 +308,13 @@ class EndPointGaussianPath(torch.nn.Module):
 
 ################################################################################################
 
-def build_loss_fn(gpath, sigma, V, scale_cost_by_sigma, discrete_setting=None):
+def build_loss_fn(gpath, V, discrete_setting=None):
     if discrete_setting is None:
         def loss_fn(t, xt, ut):
             B, N, T, D = xt.shape
             assert t.shape == (T,) and ut.shape == (B, N, T, D)
 
-            scale_s = sigma ** 2 if scale_cost_by_sigma > 0 else 1.0
-            cost_s = scale_s * V(xt, t, cond_sampler=gpath).view(B, N, T)
+            cost_s = V(xt, t, cond_sampler=gpath).view(B, N, T)
             cost_c = 0.5 * (ut ** 2).sum(dim=-1)
             assert cost_s.shape == cost_c.shape == (B, N, T)
             return (cost_s + cost_c).mean()
@@ -323,11 +323,10 @@ def build_loss_fn(gpath, sigma, V, scale_cost_by_sigma, discrete_setting=None):
             B, N, T, D = ut.shape
             assert s.shape == (V.K,) and xs.shape == (B, N, V.K, D)
 
-            scale_s = sigma ** 2 if scale_cost_by_sigma > 0 else 1.0
             # all cost times are visited exactly once
             index_s = torch.arange(V.K)
             mask_s = torch.ones((V.K,), dtype=torch.bool).to(s.device)
-            cost_s = scale_s * V(xs, index_s, mask=mask_s, cond_sampler=gpath).view(B, N, V.K).sum(dim=-1)
+            cost_s = V(xs, index_s, mask=mask_s, cond_sampler=gpath).view(B, N, V.K).sum(dim=-1)
             cost_c = 0.5 * (ut ** 2).sum(dim=-1).mean(dim=-1)
             assert cost_s.shape == cost_c.shape == (B, N)
             return (cost_s + cost_c).mean()

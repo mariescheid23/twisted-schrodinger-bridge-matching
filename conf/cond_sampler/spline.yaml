@@ -8,15 +8,15 @@ spline:
   vi_loss: ours # ours, gsbm
 
   ## spline parameterization
-  N_mean: 15  # number of control points for mean spline
-  N_std: 30   # number of control points for std spline
+  N_mean: 15  # number of control points for mean spline (includes the boundaries)
+  N_std: 30   # number of control points for std spline (includes the boundaries)
 
   ## spline optimization
-  optim: adam                     # adam or sgd
+  optim: adam                     # adam or sgd (adam works better in practice)
   T: 100                          # number of timesteps sampled on (0,T)
   N: 4                            # number of trajs per couplings
   nitr: 200                       # number of optimization steps
-  nitr_first_it: 200              # number of optimization steps for first iteration
+  nitr_first_it: 200            # number of optimization steps for very first Reciprocal projection
   lr_mean: 0.1                    # lr of mean spline
   lr_gamma: 0.1                   # lr of gamma spline
   momentum: 0.0                   # mSGD

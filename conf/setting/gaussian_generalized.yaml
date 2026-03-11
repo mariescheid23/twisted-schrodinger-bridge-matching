@@ -12,7 +12,7 @@ dataset:
   mu_1: [10, 2.5]
   var_0: 0.2
   var_1: 0.5
-  dataset_size: 1024 # 8192
+  dataset_size: 2048 # 8192
   test_dataset_size: 2048
 
 # cost

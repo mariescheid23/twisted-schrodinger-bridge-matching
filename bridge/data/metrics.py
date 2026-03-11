@@ -44,20 +44,19 @@ def compute_distance_boundary_metrics(x_sample, x_target, target):
 
 
 @torch.no_grad()
-def compute_kl_path_metric(all_x, all_pred, ts, sigma, state_cost, scale_cost_by_sigma):
+def compute_kl_path_metric(all_x, all_pred, ts, state_cost):
     """ Designed for continuous time state cost functions.
 
-    - all_x: (B,T,D)
-    - all_pred: (B,T,D)
-    - ts: (T,)
+    - all_x: (B,T,D) : values of x along the trajectory
+    - all_pred: (B,T,D) : values of velocity along the trajectory
+    - ts: (T,) : corresponding times
     """
     B, T, D = all_x.shape
     assert all_pred.shape == (B, T, D)
     assert ts.shape == (T,)
 
-    scale_s = sigma ** 2 if scale_cost_by_sigma else 1.0
     cost_c = 0.5 * (all_pred ** 2).sum(dim=-1)
-    cost_s = scale_s * state_cost(all_x.unsqueeze(1), ts).squeeze(1)
+    cost_s = state_cost(all_x.unsqueeze(1), ts).squeeze(1)
     assert cost_c.shape == cost_s.shape == (B, T)
 
     metrics = dict()
@@ -68,19 +67,19 @@ def compute_kl_path_metric(all_x, all_pred, ts, sigma, state_cost, scale_cost_by
 
 
 @torch.no_grad()
-def compute_kl_path_metric_discrete(all_x, all_pred, ts, sigma, state_cost, scale_cost_by_sigma):
+def compute_kl_path_metric_discrete(all_x, all_pred, ts, state_cost):
     """Designed for discrete time state cost functions.
 
-    - all_x: (B,T,D)
-    - all_pred: (B,T,D)
-    - ts: (T,)
+    - all_x: (B,T,D) : values of x along the trajectory
+    - all_pred: (B,T,D) : values of velocity along the trajectory
+    - ts: (T,) : corresponding times
     """
     B, T, D = all_x.shape
     assert all_pred.shape == (B, T, D)
     assert ts.shape == (T,)
 
     K = state_cost.K  # nb of cost times
-    cost_times = state_cost.y_times  # discrete cost times
+    cost_times = state_cost.y_times.to('cpu')  # discrete cost times
     assert cost_times.shape == (K,)
 
     # get the x to eval with the state cost
@@ -89,11 +88,10 @@ def compute_kl_path_metric_discrete(all_x, all_pred, ts, sigma, state_cost, scal
     x_eval = all_x[:, cost_indexes]
     assert x_eval.shape == (B, K, D)
 
-    scale_s = sigma ** 2 if scale_cost_by_sigma else 1.0
     cost_c = 0.5 * (all_pred ** 2).sum(dim=-1)
     assert cost_c.shape == (B, T)
     # all cost times are visited exactly once
-    cost_s = scale_s * state_cost(x_eval.unsqueeze(1), torch.arange(K), mask=torch.ones((K,), dtype=torch.bool).to(ts))
+    cost_s = state_cost(x_eval.unsqueeze(1), torch.arange(K), mask=torch.ones((K,), dtype=torch.bool).to(x_eval))
     cost_s = cost_s.squeeze(1)
     assert cost_s.shape == (B, K)
 
@@ -107,6 +105,8 @@ def compute_kl_path_metric_discrete(all_x, all_pred, ts, sigma, state_cost, scal
 @torch.no_grad()
 def compute_gaussian_kl_metric(sample_means, sample_vars, true_means, true_vars, ts):
     """
+    Used only in gaussian_sb setting.
+
     - sample_means: (T, D) -> estimated means
     - sample_vars: (T, D) -> estimated diagonal covariances
     - true_means: (T, D) -> true Gaussian means

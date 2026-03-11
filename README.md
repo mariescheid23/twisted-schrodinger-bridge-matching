@@ -24,7 +24,7 @@ In discrete time: $V$ can be a distance cost to snapshot data that we aim to be 
 but that are too sparse to form a real dataset (and therefore cannot be used into multi-marginal SB framework). For instance, we may consider the quadratic cost: given a timestep $t_k$,
 with observed data samples $y_m$, we consider the following cost
 <p align="center">
-  <img src="assets/latex/quadratic_cost.png" alt="My image" width="150">
+  <img src="assets/latex/quadratic_cost.png" alt="My image" width="200">
 </p>
 where $\gamma>0$ is a prescribed bandwidth. When taking $\gamma \to 0$, this forces trajectory alignment to the mean $\frac{1}{M}\sum_{m=1}^M y_m$.
 
@@ -151,7 +151,7 @@ python main.py
 ```
 Here is the result after 100 SGD iterations of the Markovian loss in the forward direction:
 <p align="center">
-  <img src="assets/stunnel_first_markovian_iteration.gif" alt="My image" width="300">
+  <img src="assets/stunnel_first_markovian_iteration.gif" width="45%">
 </p>
 
 ### Remarks

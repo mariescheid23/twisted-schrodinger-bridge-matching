@@ -31,10 +31,11 @@ class ZeroCostDataset(Dataset):
 
 
 class SplineDataset(Dataset):
-    def __init__(self, mean_xt, gamma_xs, expand_factor=1):
+    def __init__(self, mean_xt, gamma_xs, F_grid_xs=None, expand_factor=1):
         """
         mean_xt: (B, T, D)
         gamma_xt: (B, S, 1)
+        F_grid_xs: (B, G) or None
         """
         (B, T, D) = mean_xt.shape
         (B_, S, D_) = gamma_xs.shape
@@ -43,6 +44,7 @@ class SplineDataset(Dataset):
 
         self.mean_xt = mean_xt  # .detach().cpu().clone()
         self.gamma_xs = gamma_xs  # .detach().cpu().clone()
+        self.F_grid_xs = F_grid_xs
 
         self.expand_factor = expand_factor
 
@@ -57,9 +59,12 @@ class SplineDataset(Dataset):
         mean_xt = self.mean_xt[_idx]
         gamma_xs = self.gamma_xs[_idx]
 
-        return {
+        out = {
             "x0": x0,
             "x1": x1,
             "mean_xt": mean_xt,
             "gamma_xs": gamma_xs,
         }
+        if self.F_grid_xs is not None:
+            out["F_grid_xs"] = self.F_grid_xs[_idx]
+        return out

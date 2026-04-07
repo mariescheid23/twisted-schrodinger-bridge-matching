@@ -6,3 +6,7 @@ model:
     num_hidden_layers: 2
     time_embed_dim: 128
     activate_final: False
+control_variate: # CAREFUL : this should not be overparameterized !
+    num_hidden_layers: 0
+    time_embed_dim: 128
+    degree: 4

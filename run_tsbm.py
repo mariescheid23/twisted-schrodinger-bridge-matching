@@ -8,14 +8,13 @@ from accelerate import Accelerator
 
 ZERO_COST = 'zero'
 SPLINE_SAMPLER = 'spline'
-MCMC_SAMPLER = 'mcmc'
 
 
 def run(args):
     accelerator = Accelerator(cpu=args.device == 'cpu', split_batches=True)
     accelerator.print('Directory: ' + os.getcwd())
 
-    assert args.cond_sampler_name in [SPLINE_SAMPLER, MCMC_SAMPLER], 'The conditional sampler is not defined.'
+    assert args.cond_sampler_name == SPLINE_SAMPLER, 'The conditional sampler is not well defined.'
 
     init_ds, final_ds, test_init_ds, test_final_ds, shape_x = get_train_and_test_datasets(args)
     assert len(init_ds) == len(final_ds), 'Test and final train datasets should be of same length.'
@@ -23,10 +22,15 @@ def run(args):
 
     if args.cost_name == ZERO_COST:
         imf = DSBM(init_ds, final_ds, test_init_ds, test_final_ds, shape_x, args, accelerator=accelerator)
-    elif args.cond_sampler_name == SPLINE_SAMPLER:
+    else:
         imf = TSBM_Spline(init_ds, final_ds, test_init_ds, test_final_ds, shape_x, args, accelerator=accelerator)
 
     accelerator.print(accelerator.state)
     accelerator.print(imf.net['f'])
-    accelerator.print('Number of parameters:', sum(p.numel() for p in imf.net['f'].parameters() if p.requires_grad))
+    accelerator.print('Number of parameters for velocity drift:',
+                      sum(p.numel() for p in imf.net['f'].parameters()))
+    if args.use_control_variate:
+        accelerator.print(imf.cv_net['f'])
+        accelerator.print('Number of parameters for control variate:',
+                          sum(p.numel() for p in imf.cv_net['f'].parameters()))
     imf.train()

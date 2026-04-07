@@ -91,7 +91,6 @@ class Plotter(object):
         self.plot_npar = self.imf.plot_npar
         self.sde_ts = self.imf.test_sde_ts
         self.N = self.imf.test_N
-        self.dt = self.imf.test_dt
         self.T = self.args.T
         self.sigma = self.args.sigma
 
@@ -122,7 +121,7 @@ class Plotter(object):
         self.log_num_times = min(self.log_num_times, self.N + 1)
         assert self.log_num_times > 1
         # we keep at least init and final iterates
-        self.id_to_log = np.linspace(0, self.N, self.log_num_times).astype(int)
+        self.id_to_log = torch.linspace(0, self.N, self.log_num_times).long()
         # ids to save from the Langevin sampler
 
         self.plot_num_times = self.args.plot_num_times
@@ -188,8 +187,8 @@ class Plotter(object):
 
             with torch.no_grad():
                 sample_net = self.imf.get_sample_net(fb)
-                all_x, all_pred, ts = self.imf.langevin.sample_sde(batch_x, sample_net, fb, self.N, self.sde_ts,
-                                                                   self.dt, self.id_to_log, save_pred=True)
+                all_x, all_pred, ts = self.imf.langevin.sample_sde(batch_x, sample_net, fb, self.sde_ts,
+                                                                   self.id_to_log, save_pred=True)
                 path_metrics = self.update_path_metrics(all_x, all_pred, ts, path_metrics)
                 stop = time.time()
                 times.append(stop - start)
@@ -233,8 +232,8 @@ class Plotter(object):
         sample_mean = x_sample.mean(dim=0)
         sample_var = x_sample.var(dim=0)
 
-        metrics["error_mean_" + target] = ((sample_mean - target_mean) ** 2).sum().item()
-        metrics["error_var_" + target] = ((sample_var - target_var) ** 2).sum().item()
+        metrics["error_L2_mean_" + target] = ((sample_mean - target_mean) ** 2).sum().item()
+        metrics["error_L2_var_" + target] = ((sample_var - target_var) ** 2).sum().item()
         return metrics
 
     def compute_path_metrics(self, all_x, all_pred, ts):
@@ -347,7 +346,7 @@ class Plotter(object):
             plot_2D_scatter(axs[4], x[rand_idx], color=colors[i], s=1)
         axs[4].set_title(r"Optimized $X_t$")
 
-        save_fig(im_dir, f'spline_optimization_batch_{index_batch+1}')
+        save_fig(im_dir, f'spline_optimization_batch_{index_batch + 1}')
 
 
 class AllTimeStateCostPlotter(Plotter):
@@ -450,8 +449,8 @@ class GaussianSBPlotter(SparseTimeStateCostPlotter):
 
         # plotting the ground truth
         print('Plotting ground truth...')
-        self.plot_ground_truth('f')
-        self.plot_ground_truth('b')
+        # self.plot_ground_truth('f')
+        # self.plot_ground_truth('b')
         print('Plotting ground truth: DONE')
 
     def compute_path_metrics(self, all_x, all_pred, ts):
@@ -463,12 +462,13 @@ class GaussianSBPlotter(SparseTimeStateCostPlotter):
         B, T, D = all_x.shape
 
         # Gaussian KL metric averaged on timesteps ts
-        sample_means = all_x.mean(dim=0).to('cpu')
-        sample_vars = all_x.var(dim=0).to('cpu')
+        sample_means = all_x.mean(dim=0)
+        sample_vars = all_x.var(dim=0)
 
         true_mean_and_vars = self.bridge.get_SB_means_and_vars(ts)
         true_means = true_mean_and_vars['means']
         true_vars = true_mean_and_vars['vars']
+
         metrics = compute_gaussian_kl_metric(sample_means, sample_vars, true_means, true_vars, ts)
 
         # Error on covariance between init and final
@@ -497,8 +497,7 @@ class GaussianSBPlotter(SparseTimeStateCostPlotter):
                                         self.y, x0, x1)
         eval_sde_drift = twisted_BB.eval_sde_drift_forward if fb == 'f' else twisted_BB.eval_sde_drift_backward
 
-        all_x, _, ts = self.langevin.sample_sde(x_start, eval_sde_drift, fb, self.N, self.sde_ts, self.dt,
-                                                self.id_to_log)
+        all_x, _, ts = self.langevin.sample_sde(x_start, eval_sde_drift, fb, self.sde_ts, self.id_to_log)
         all_x = all_x.permute(1, 0, 2)
 
         if self.imf.accelerator.is_main_process:

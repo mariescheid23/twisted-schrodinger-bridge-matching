@@ -55,15 +55,13 @@ By doing so, we equip the training dataset with additional information of the le
 
 2. *Markovian projection* (**this is the most important part!**) : we learn the drift of an SDE that is expected to preserve the marginals of the mixture between the couplings and the twisted bridge. 
 To compute the Markovian loss, 
-- we sample pairs $(x_0,x_1)$: for each of these pairs, we sample timesteps $(t,s)$ where $s>t$ in forward direction, and $s<t$ in backward direction;
-then, we sample marginally at time $t$ from the associated spline-based twisted bridge to get $x_t$ (immediate), and from $s|t$ by simulating the conditional SDE induced by the spline to get $x_s$ (this is costly, but we cannot avoid it unfortunately).
+- we sample pairs $(x_0,x_1)$: for each of these pairs, we sample timesteps $(t,s)$ where $s>t$ in forward direction, and $s<t$ in backward direction ($s$ referring to the time of the considered potential);
+then, we sample marginally at time $t$ from the associated spline-based twisted bridge to get $x_t$ (immediate), and from $s|t$ (less immediate but made efficient).
 - once we have the tuple $(x_0,x_1,x_t,x_s)$, we can evaluate the loss, which amounts to align the approximated velocity drift $v^\theta_t(x_t)$
 with a linear combination of the standard Brownian bridge drift (the one in DSBM) and a term proportional to $\nabla V(x_s)$, that adds the information of the potential.
+- we can include score-based control variates in this loss
 
-For one timestep $t$, we sample multiple values of $s$ :
-- in continuous time, we sample `num_s_per_t` $s$ per $t$, uniformly in $U(t,T)$ in forward direction or $U(0,t)$ in backward direction.
-- in discrete time, we sample all valid values of $s$ that are associated to non-zero potential function
-
+Note that for one timestep $t$, we sample `num_s_per_t` values of $s$. 
 
 ## Installation
 
@@ -97,62 +95,132 @@ The main config file is `config.yaml` where you can choose the values of the mai
 test (with `test_num_steps` steps) settings. We consider the time interval $[2\eps, T-2\eps]$ for both settings,
 to allow for evaluations of timestep pairs $(s,t)$ in training losses.
 - Two params for the Markovian loss exist : `denoiser` (we learn the predicted $x_T$ or $x_0$ by parameterizing the drift as the standard Brownian drift) and `velocity` (we directly learn the drifts of the SDEs).
-For the `velocity` case, I implemented a loss scaling, activated with parameter `loss_scale`, that compensates the pathological behaviour
-of the brownian drift at the boundaries (proposed by DSBM): it works well, and should always be used.
-For the `denoiser` case, I directly hardcoded the loss scaling.
-In my early tests, the most accurate setting is `velocity` combined with the loss scaling.
+In my early tests, the most accurate setting is `velocity`.
 - Training the spline bridge is done by batches of size `cache_batch_size`, which can be chosen pretty large since training is lightweight.
 - The code perfectly works when taking $\sigma=0$.
 - The learning of the spline works very well, no worry on this part.
 - The horizon time $T$ should not be chosen too small since it acts like a regularizer. If this is too small, the induced trajectories are sparser (the velocity is increased), and way more complex to model. 
 
-## Reproducing experiments
+## Reproducing DSBM experiment
 
-The following experiments can be run with TSBM or GSBM (except for the first one with is linked to DSBM). In `cond_sampler/spline.yaml`, 
-set `vi_loss` to `ours` for TSBM, and `gsbm` for GSBM.
-
-### DSBM experiment
-
-Change `setting` in config file `config.yaml` to `dsbm_toy` and run
+Change `setting` in config file `config.yaml` to `dsbm_toy`, set
+```
+sigma: 0.
+batch_size: 256  
+use_control_variate: False
+loss_scale: True   
+```
+and run
 ```bash
 python main.py
 ```
-Here is the result after 300 SGD epochs of the Markovian loss in the forward direction (left) and backward direction (right) with $\sigma=0$:
+Here is the result after training (from scratch) for 300 epochs the Markovian loss in the forward direction (left) and backward direction (right) with $\sigma=0$:
 <p align="center">
   <img src="assets/dsbm_first_markovian_iteration_f.gif" width="45%" />
   <img src="assets/dsbm_first_markovian_iteration_b.gif" width="45%" />
 </p>
 
-### Gaussian experiment (discrete time potential)
+## Reproducing TSBM experiments
 
-Change `setting` in config file `config.yaml` to `gaussian_sb` or `gaussian_generalized` and run
+The following experiments can be run with TSBM or GSBM. In `cond_sampler/spline.yaml`, 
+set `vi_loss` to `ours` for TSBM, and `gsbm` for GSBM.
+
+### Gaussian SB experiment (discrete time potential)
+
+In this setting, we can also plot the ground truth. Change `setting` in config file `config.yaml` to `gaussian_sb`, set
+```
+sigma: 2.
+train_num_steps: 100 
+batch_size: 128  
+num_s_per_t: 16 
+use_control_variate: True
+use_target_annealing: False
+```
+and run
 ```bash
 python main.py
 ```
-On the left, the result after 100 SGD iterations of the Markovian loss in the forward direction;
-on the right the ground truth:
+On the left, the result after training (from scratch) the backward Markovian loss for 400 epochs ;
+on the right, the result after training (from scratch) the forward Markovian loss for 1800 epochs:
 <p align="center">
-  <img src="assets/gaussian_first_markovian_iteration.gif" width="45%" />
-  <img src="assets/gaussian_ground_truth.gif" width="45%" />
+  <img src="assets/gaussian_sb_b_400_epochs.gif" width="45%" />
+  <img src="assets/gaussian_sb_f_1800_epochs.gif" width="45%" />
 </p>
 
-Same with $\sigma=0$:
+We observe that the forward setting clearly underperforms compared to the backward setting : the particles do not get exactly to the prior samples.
+
+To understand the problem, I tested another data setting by modifying `gaussian_sb.yaml` with `y_times: [0.4]`.
+On the left, the result after training (from scratch) the backward Markovian loss for 1800 epochs ;
+on the right, the result after training (from scratch) the forward Markovian loss for 400 epochs:
 <p align="center">
-  <img src="assets/gaussian_first_markovian_iteration_sigma_0.gif" width="45%" />
-  <img src="assets/gaussian_ground_truth_sigma_0.gif" width="45%" />
+  <img src="assets/gaussian_sb_b_1800_epochs_2.gif" width="45%" />
+  <img src="assets/gaussian_sb_f_400_epochs_2.gif" width="45%" />
 </p>
 
+Here, we observe that the backward setting underperforms compared to the forward setting.
+
+Conclusion : the discrete time setting underperforms (a lot compared to GSBM) when the time of the potential is far from the starting time.
+
+### Gaussian Generalized experiment (discrete time potential)
+
+Change `setting` in config file `config.yaml` to `gaussian_generalized`, set
+```
+sigma: 2.
+train_num_steps: 100 
+batch_size: 128  
+num_s_per_t: 16 
+use_control_variate: True
+use_target_annealing: False
+fb_sequence: [ 'b','f' ]
+```
+and run
+```bash
+python main.py
+```
+On the left, the result after training (from scratch) the backward Markovian loss for 2500 epochs ;
+on the right, the result after pursuing training the forward Markovian loss for 2500 epochs with the obtained coupling:
+<p align="center">
+  <img src="assets/gaussian_generalized_sb_b_2500_epochs.gif" width="45%" />
+  <img src="assets/gaussian_generalized_sb_f_2500_epochs.gif" width="45%" />
+</p>
+
+The results are pretty good, however worse than GSBM for the same computational budget. In this case, the potential times are sufficiently close to teh time boundaries, 
+so we do not observe the same issue as in the Gaussian SB case.
 
 ### Stunnel crowd navigation experiment (continuous time potential)
 
-Change `setting` in config file `config.yaml` to `stunnel` and run
+Change `setting` in config file `config.yaml` to `stunnel`, set
+```
+sigma: 2.
+train_num_steps: 100 
+batch_size: 256  
+num_s_per_t: 16 
+use_control_variate: True
+use_target_annealing: True
+max_epoch_annealing: 1200
+max_ratio_annealing: 0.9 
+max_t_cost: 0.9
+min_t_cost: 0.1
+fb_sequence: [ 'f','b' ]
+```
+and run
 ```bash
 python main.py
 ```
-Here is the result after 100 SGD iterations of the Markovian loss in the forward direction:
+On the left, the result after training (from scratch) the forward Markovian loss for 2500 epochs ;
+on the right, the result after pursuing training the backward Markovian loss for 2500 epochs with the obtained coupling:
 <p align="center">
-  <img src="assets/stunnel_first_markovian_iteration.gif" width="45%">
+  <img src="assets/stunnel_f_2500_epochs.gif" width="45%" />
+  <img src="assets/stunnel_b_2500_epochs.gif" width="45%" />
 </p>
+
+In this setting, the annealing strategy is necessary to stabilize training from scratch (so only at the initialization forward and backward iterations). 
+I found out that this setting better preserves the boundary marginals rather than the canonical setting 
+(`max_ratio_annealing: 1.0`, `max_t_cost: 1.0`, `min_t_cost: 0.`). 
+
+Good sign : the total cost decreases between the two steps.
+
+**Conclusion**: as such, TSBM is more competitive than GSBM only in the continuous-time setting, it is uncertain in the discrete time setting.
 
 ### Remarks
 - The original crowd navigation costs used in GSBM do not work within the TSBM setting: this is due
@@ -160,53 +228,30 @@ to the fact that using the `softplus` function to define the obstacles is not in
 the gradient of the state cost. For `stunnel` experiment, I replaced the original cost with a novel cost built upon Gaussian densities,
 and this works better. 
 - The setting `gaussian_sb` is tractable : we can compute the exact twisted SB solution. Additional metrics related to the true solution are provided.
+- Using control variates always improve the performance.
 
-## TODO
+## TODO Code
+- implémenter le SB bidirectionnel
+- adaptation du control variate dans le cas bidirectionnel : utiliser uniquement un seul neural network, passer forward/backward en argument lors des évaluations
+- vérifier l’implémentation actuelle de log p_t
+- sur le potential KL(p_t | mu) : implémenter l’approximation MOG de particules pour mu, et le score exact pour le calcul de nabla V
+- reprendre l’initialisation de la Std spline avec la trajectoire précédente (comme pour les moyennes) pour permettre de diminuer le nb de SGD steps de la VI
+- rajouter les temps des couts discrets dans les control points en V discret (sinon la spline linéaire de la moyenne peut casser)
+- implémenter la possibilité de faire cout continu et discret en temps : attention à la gestion des max_t_cost et min_t_cost (à mettre seulement actif sur V continu)
+- vérifier les enregistrements de réseaux, les resume...
+- écrire des configs auto-contenues (ne pas avoir à modifier un fichier global de config pour différentes expés)
 
-1. Alternating forward and backward directions is not optimal at all. It is inherited from DSBM and GSBM implementations but needs to be updated. 
-We should replace the alternating scheme (during `outer_iters` iterations) by the sequence detailed in [Algorithm 1 of this paper](https://arxiv.org/pdf/2409.09347), where forward and backward directions
-are learnt *together* with the *same neural network* (up to an input that indicates the direction). This is really easy to implement:
-we simply need to compute the average between forward and backward Markovian losses. Instead of many f/b phases, we have
-only two main steps depending on how the pairs $(x_0,x_1)$ are obtained :
-- first pretraining, based on the independent coupling (moderate number of epochs)
-- then finetuning, based on the simulation of the Markovian SDEs in both directions (large number of epochs)
-For each of these stages, given a pair $(x_0,x_1)$, we need to learn first the spline bridge (this does not change compared to the current code).
-In this setting, we should have two values for the parameter `cache_refresh_stride` depending on the stage: in pretraining,
-this is the number of pretraining epochs; in the second stage, it should be very carefully chosen to inform the bridge about the 
-update of the Markovian SDEs.
-
-2. The major issue in TSBM is that the TSBM Markovian losses have very high variance. Until now, I tested
-with moderate batch sizes (for instance, $128$ sampled timesteps $t$, with $8$ sampled timesteps $s$ for each $t$, 
-so $1024$ in total). Although, I have good optimization results at the beginning (see the GIFs above), it degrades after more optimization steps. This causes unstable training. Possible improvements:
-- Should we take a larger batch size ?
-- Currently, only one timestep $t$ is sampled per pair $(x_0,x_1)$. Maybe we should sample $N$ timesteps
-as done in the training of the spline ?
-- We should solve the tradeoff between `batch_size` (the number of sampled $t$) and `num_s_per_t` (the number of sampled $s$ per $t$):
-this controls the balance on how much the state cost should be taken into account in the loss. This requires a careful ablation study.
-- Maybe we should use EMA ?
-- Maybe doing the simultaneous forward/backward training (see 1.) will solve the issue.
+## TODO Général
+- avoir accès à une infrastructure SLURM pour lancer du code à grande échelle
+- investiguer dans la littérature les potentiels pour du single cell
+- améliorer TSBM avec un potentiel en temps discret
+- faire une ablation study du setting ground_truth sb TSBM vs GSBM avec dimension croissante pour voir si TSBM gagne qqch
+- faire une ablation study spécifique sur la projection réciproque GSBM vs TSBM (a priori pas de différence dans un cas gaussien)
+- faire une ablation study avec/sans control variate
+- reprendre certaines expés de GSBM pour montrer la comparaison (exemple : stunnel)
+- tester les settings avec du GSBM pretraining (actuellement implémenté dans le code)
+- mettre sur le papier le calcul du cas Gaussian SB
 
 
-3. About the crowd navigation costs : all costs relying on `softplus` should be replaced by smoother costs, where the hyperaparameters are not hardcoded.
-Check if mean-field potential functions are correctly implemented : they depend on spline parameterization, they may hold error due to the parallelization.
-All of these functions are implemented [here](bridge/state_cost.py)
-
-
-4. About the comparison with GSBM. For now, GSBM is implemented as in the original work (their reciprocal projection, their Markovian projection).
-We should precisely study what is the impact of using our Reciprocal projection in their framework in terms of metrics (does it bring something better ?).
-More generally, we should also investigate numerically the differences between GSBM and TSBM variational losses for Reciprocal projection, maybe with a ground truth example (quadratic cost).
-In my early experiments, I did not find visually many differences, but this should be investigated more deeply (ablation on hyperparameters, quantitative metrics...).
-   
-
-5. Write in the paper the ground truth computations for the ``gaussian_sb`` setting, which are given in the class ``Gaussian SB`` : check the computations.
-I don't find anymore the PDF with the computations.
-
-
-6. We should find a real-world application, for instance in single-cell dynamics, which are luckily low-dimensional.
-I don't think working on images is worth it, it is not really useful for trajectory inference.
-This implies non-toy potential cost : for instance, the quadratic cost is not satisfying as it forces in the extreme case to have a Dirac mass.
-We should investigate mean-field costs.
-
-
-7. With Yazid, we had the hope of implementing a MCMC sampler in discrete case to appriximate the bridge.
-This is not done yet. Only do this if the time permits, first deal with the spline training, that works in discrete case too.
+## Attention points
+About the crowd navigation costs : all costs relying on `softplus` should be replaced by smoother costs to be used with TSBM.

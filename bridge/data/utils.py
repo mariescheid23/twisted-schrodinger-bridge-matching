@@ -101,15 +101,15 @@ class GaussianSB:
         coeff_0_plus = self.cost_std ** 2 * (self.t_final - t) / total_var
         coeff_1_plus = (t - self.t_sample) / (self.t_final - self.t_sample)
         coeff_1_plus += coeff_0_plus * self.t_sample / (self.t_final - self.t_sample)
-        const_plus =  self.t_sample * (self.t_final - t) * self.y.to('cpu').mean(dim=0) / total_var
-        mean_t_plus = coeff_0_plus * self.mu_0.to('cpu') + coeff_1_plus * self.mu_1.to('cpu') + const_plus
+        const_plus = self.t_sample * (self.t_final - t) * self.y.mean(dim=0) / total_var
+        mean_t_plus = coeff_0_plus * self.mu_0 + coeff_1_plus * self.mu_1 + const_plus
 
         # t_minus: t <= t_sample
         coeff_1_minus = self.cost_std ** 2 * t / total_var
         coeff_0_minus = (self.t_sample - t) / self.t_sample
         coeff_0_minus += (self.t_final - self.t_sample) * coeff_1_minus / self.t_sample
-        const_minus =  (self.t_final - self.t_sample) * t * self.y.to('cpu').mean(dim=0) / total_var
-        mean_t_minus = coeff_0_minus * self.mu_0.to('cpu') + coeff_1_minus * self.mu_1.to('cpu') + const_minus
+        const_minus = (self.t_final - self.t_sample) * t * self.y.mean(dim=0) / total_var
+        mean_t_minus = coeff_0_minus * self.mu_0 + coeff_1_minus * self.mu_1 + const_minus
 
         all_means = mean_t_minus * mask + mean_t_plus * (~mask)
 
@@ -166,7 +166,7 @@ class QuadraticCondDistr(torch.nn.Module):
 
     def get_mean_t_sample(self):
         """Returns the mean of Q^V_{t_sample|0,T}(.|x0,x1) -> (B,D)"""
-        total_var = self.t_final * self.cost_std ** 2 +  self.t_sample * (self.t_final - self.t_sample)
+        total_var = self.t_final * self.cost_std ** 2 + self.t_sample * (self.t_final - self.t_sample)
         mean = self.cost_std ** 2 * self.t_sample * self.x1 + self.cost_std ** 2 * (
                 self.t_final - self.t_sample) * self.x0
         mean += self.t_sample * (self.t_final - self.t_sample) * self.y.mean(dim=0)

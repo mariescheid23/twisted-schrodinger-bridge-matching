@@ -9,12 +9,6 @@ import matplotlib.pyplot as plt
 from .interp1d import *
 
 
-def own_softplus(x, beta=1.0, threshold=20.0):
-    """Re-implementation of Softplus for device compatibility."""
-    mask = beta * x <= threshold
-    return (1 / beta) * torch.log1p(torch.exp(beta * x)) * mask + x * (~mask)
-
-
 class EndPointSpline(torch.nn.Module):
     def __init__(self, t, xt, spline_type="linear"):
         """
@@ -77,17 +71,21 @@ class EndPointSpline(torch.nn.Module):
 
 
 class StdSpline(EndPointSpline):
-    def __init__(self, t, xt, sigma, t_final, spline_type="linear", device='cpu'):
+    def __init__(self, t, xt, sigma, t_final, spline_type="linear", grid=None):
         """
-        t: (T,)
-        xt: (B, T, 1)
+        t: (T,) : control timesteps
+        xt: (B, T, 1) : control points for std (taken over batch of size B)
         """
         super(StdSpline, self).__init__(t, xt, spline_type=spline_type)
         assert self.D == 1
         self.sigma = sigma
         self.t_final = t_final
-        self.softplus = torch.nn.Softplus().to(device)
-        # self.softplus = own_softplus
+        self.softplus = torch.nn.Softplus()
+        self.eps = 1e-4  # clamping value for 1/gamma^2 evaluation on the grid
+        self.grid = grid
+
+        if grid is not None:
+            self.n_grid = grid.shape[0]
 
     def forward(self, t):
         """
@@ -97,12 +95,86 @@ class StdSpline(EndPointSpline):
         xt = self.interp(t)
         return base.view(1, -1, 1) * self.softplus(xt) / self.softplus(torch.zeros_like(xt))
 
+    @torch.no_grad()
+    def build_grid(self):
+        """
+        Builds in place
+        - self.F_grid (B,n_grid) : the cumulative increments of 1/StdSpline(u)^2 for u in the grid
+
+        Call this once after gamma_module parameters are set.
+        Rebuild if gamma_module changes.
+        """
+        assert self.grid is not None, 'Time grid is not built.'
+
+        gamma = self.forward(self.grid).squeeze(-1)  # (B,G)
+        B, G = gamma.shape
+
+        gamma = gamma.clamp_min(self.eps)
+        f = 1 / (gamma.square())  # (B, G)
+        dt = self.grid[1:] - self.grid[:-1]  # (G-1,)
+        trap = 0.5 * (f[:, :-1] + f[:, 1:]) * dt.unsqueeze(0)  # (B, G-1)
+
+        F_grid = torch.empty((B, G), device=self.device)
+        F_grid[:, 0] = 0.0
+        F_grid[:, 1:] = torch.cumsum(trap, dim=1)
+
+        self.F_grid = F_grid  # (B,G)
+
+    def _interp_prefix(self, t):
+        """
+        Args:
+            - t : (S,)
+
+        Computes J(0, t) = ∫_s^t 1/StdSpline(u)^2 du over the batch.
+
+        Returns:
+            - J : (B,*S)
+        """
+        if self.F_grid is None:
+            raise RuntimeError("Call self.build_grid() before evaluating integrals.")
+
+        t = t.clamp(0.0, self.t_final)
+
+        q_shape = t.shape
+        t_flat = t.reshape(-1)  # (N,)
+
+        # Find enclosing grid interval
+        idx = torch.searchsorted(self.grid, t_flat, right=False)  # (N,)
+        idx = idx.clamp(1, self.n_grid - 1)
+
+        t0 = self.grid[idx - 1]  # (N,)
+        t1 = self.grid[idx]  # (N,)
+        w = (t_flat - t0) / (t1 - t0)  # (N,)
+
+        # Interpolate each batch row at the same indices
+        y0 = self.F_grid[:, idx - 1]  # (B, N)
+        y1 = self.F_grid[:, idx]  # (B, N)
+        y = y0 + (y1 - y0) * w.unsqueeze(0)  # (B, N)
+
+        return y.reshape(self.B, *q_shape)
+
+    def compute_integral_inv_square(self, t, s):
+        """
+        Args:
+            - t : (S,)
+            - s : (S,)
+
+        Computes J(s, t) = ∫_t^s 1/StdSpline(u)^2 du over the batch.
+
+        Returns:
+            - J : (B,*S)
+        """
+        assert t.shape == s.shape, 'Input times should have the same shape.'
+        Fs = self._interp_prefix(s)  # (B, *S)
+        Ft = self._interp_prefix(t)  # (B, *S)
+        return Fs - Ft
+
 
 ################################################################################################
 
 
 class EndPointGaussianPath(torch.nn.Module):
-    def __init__(self, t, xt, s, ys, sigma, t_final, basedrift, device='cpu'):
+    def __init__(self, t, xt, s, ys, sigma, t_final, basedrift, device='cpu', grid_ys=None, F_grid_ys=None):
         super(EndPointGaussianPath, self).__init__()
 
         (B, T, D), (S,) = xt.shape, s.shape
@@ -116,7 +188,13 @@ class EndPointGaussianPath(torch.nn.Module):
         self.sigma = sigma
         self.t_final = t_final
         self.mean = EndPointSpline(t.to(device), xt.to(device))
-        self.gamma = StdSpline(s.to(device), ys.to(device), sigma, t_final, device=device)
+        if grid_ys is not None:
+            grid_ys = grid_ys.to(device)
+        self.gamma = StdSpline(s.to(device), ys.to(device), sigma, t_final, grid=grid_ys)
+        if F_grid_ys is not None:
+            F_grid_ys = F_grid_ys.to(device)
+        self.gamma.F_grid = F_grid_ys
+
         self.basedrift = basedrift
 
     @property
@@ -149,59 +227,57 @@ class EndPointGaussianPath(torch.nn.Module):
         assert xt.shape == noise.shape
         return xt
 
-    def sample_sde(self, t, zt, s, dt, fb=''):
+    def sample_s_given_t(self, t, zt, s, fb='f'):
         """
-        t: (B,)
-        zt: (B, dim)
-        s: (B,S) -> multiple arrival times per each (t,z_t), can have the same value as t
-                 -> B*S different times
+        Sample zs|t, zt (s>t if fb=='f', s<t if fb=='b')
 
-        Sample in the direction fb from time t to s, starting from zt, with uniform step size given by dt.
-        --> zs: (B, S, dim)
+        t: (B, N)
+        zt: (B, N, dim)
+        s: (B, N, S) -> multiple arrival times per each (t,z_t), can have the same value as t
+                     -> B*N*S different times
+        fb: 'f' or 'b'
+
+        --> zs: (B, N, S, dim)
         """
         assert fb in ['f', 'b']
-        # Use Euler method to sample from the learned flow
-        with torch.no_grad():
-            b, dim = zt.shape
-            b_s, S = s.shape
-            assert t.shape == (b,) and b_s == b
+        B, N, D = zt.shape
+        assert s.shape[:2] == (B, N) and t.shape == (B, N)
+        S = s.shape[2]
 
-            t = t.unsqueeze(1).expand(-1, S).reshape(b * S)  # (b*S,)
-            s = s.reshape(b * S)  # (b*S,)
-            all_N = ((t - s).abs() / dt + 1).to(torch.int)
-            max_N = all_N.max().item()
+        t = t.unsqueeze(-1).expand(-1, -1, S).reshape(B * N * S)  # (B*N*S,)
+        s = s.reshape(B * N * S)  # (B*N*S,)
+        zt = zt.view(B, 1, N, 1, D).expand(-1, B, -1, S, -1).reshape(B, B * N * S, D)  # (B,B*N*S,D)
 
-            z = zt.clone()
-            z = z.unsqueeze(1).expand(-1, S, -1)  # (b,S,dim)
-            if fb == 'f':
-                tstart = t.clone()
-                tend = s.clone()
-            else:
-                tstart = (self.t_final - t).clone()
-                tend = (self.t_final - s).clone()
-                # we flip the times to always have tstart < tend
-            t_curr = tstart.clone()  # (b*S,)
-            for i in range(max_N):
-                mask = t_curr + dt < tend
-                actual_dt = dt * mask + (tend - t_curr) * (~ mask)
-                actual_dt = actual_dt.view(b, S, 1)  # (b,S,1)
-                # case 1: true and t_curr < tend -> move from dt
-                # case 2: false and t_curr < tend -> move from the diff
-                # case 3: false and t_curr=tend -> do not move
-                z_batch = z.unsqueeze(1).expand(-1, b, -1, dim).reshape(b, 1, b * S, dim)
-                # z_batch of shape (b,1,b*S,dim)
-                t_eval = self.t_final - t_curr if fb == 'b' else t_curr
-                pred = self.drift(t_eval, z_batch, fb).detach()
-                # pred of shape (b,1,b*S,dim)
-                pred = pred.expand(-1, S, -1, -1).reshape(b * S, b * S, dim)
-                pred = pred[torch.arange(b * S), torch.arange(b * S)].reshape(b, S, dim)
-                # pred of shape (b,S,dim)
-                z = z + pred * actual_dt
-                z += self.sigma * torch.randn_like(z, device=t.device) * torch.sqrt(actual_dt)
-                # no move if tend is reached
-                t_curr = torch.minimum(tend, t_curr + dt)
-            assert z.shape == (b, S, dim)
-            return z
+        mean_t, mean_s = self.mean(t), self.mean(s)  # (B, B*N*S, D)
+        gamma_t, gamma_s = self.gamma(t), self.gamma(s)  # (B, B*N*S, 1)
+        time_pair = (t, s) if fb == 'f' else (s, t)
+        J_t_s = -0.5 * self.sigma ** 2 * self.gamma.compute_integral_inv_square(*time_pair)  # (B, B*N*S)
+        J_t_s = J_t_s.unsqueeze(-1)  # (B, B*N*S, 1)
+
+        # mean
+        if self.sigma > 0:
+            mean_t_s = mean_s + gamma_s * ((zt - mean_t) / gamma_t) * torch.exp(J_t_s)
+        else:
+            mean_t_s = mean_s + (zt - mean_t)
+        # (B, B*N*S, D)
+        mean_t_s = mean_t_s.reshape(B, B, N * S, D)
+        mean_t_s = mean_t_s[torch.arange(B), torch.arange(B)].reshape(B, N, S, D)
+        assert mean_t_s.shape == (B, N, S, D)
+
+        # std
+        std_t_s = gamma_s
+        coeff_std_sq = -torch.expm1(2 * J_t_s)
+        std_t_s *= torch.sqrt(torch.clamp(coeff_std_sq, min=0.0))
+        # (B, B*N*S, 1)
+        std_t_s = std_t_s.reshape(B, B, N * S, 1)
+        std_t_s = std_t_s[torch.arange(B), torch.arange(B)].reshape(B, N, S, 1)
+        assert std_t_s.shape == (B, N, S, 1)
+
+        # compute zs|zt
+        zs = mean_t_s
+        zs += std_t_s * torch.randn_like(mean_t_s)
+
+        return zs
 
     def ft(self, t, xt, fb):
         """
@@ -325,8 +401,7 @@ def build_loss_fn(gpath, V, discrete_setting=None):
 
             # all cost times are visited exactly once
             index_s = torch.arange(V.K)
-            mask_s = torch.ones((V.K,), dtype=torch.bool).to(s.device)
-            cost_s = V(xs, index_s, mask=mask_s, cond_sampler=gpath).view(B, N, V.K).sum(dim=-1)
+            cost_s = V(xs, index_s, cond_sampler=gpath).view(B, N, V.K).sum(dim=-1)
             cost_c = 0.5 * (ut ** 2).sum(dim=-1).mean(dim=-1)
             assert cost_s.shape == cost_c.shape == (B, N)
             return (cost_s + cost_c).mean()
@@ -403,3 +478,16 @@ def fit(ccfg, gpath, fb, loss_fn, cost_name, discrete_cfg=None, first_it=False, 
     results["losses"] = losses
 
     return results
+
+
+if __name__ == "__main__":
+    t_final = 2.0
+    B = 24
+    n_control = 15
+    t_control = torch.linspace(0, t_final, n_control).to('mps')
+    init = torch.rand((B, n_control, 1)).to('mps')
+    std_spline = StdSpline(t=t_control, xt=init, sigma=1.0, t_final=t_final, device='mps', create_grid=True)
+    s = torch.rand(20) * t_final
+    t = s + torch.rand(20) * (t_final - s)
+    res = std_spline.compute_integral_inv_square(s, t)
+    print(res.shape)

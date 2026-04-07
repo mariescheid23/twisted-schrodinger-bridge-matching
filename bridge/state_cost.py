@@ -7,7 +7,6 @@ from .data.utils import Gaussian, GaussianMixture
 # Inspired by https://github.com/facebookresearch/generalized-schrodinger-bridge-matching/blob/main/gsbm/state_cost.py
 
 SPLINE_SAMPLER = 'spline'
-MCMC_SAMPLER = 'mcmc'
 
 
 # ------------------------------ Zero State Cost ---------------------------------------
@@ -15,7 +14,7 @@ class ZeroStateCost(torch.nn.Module):
     def __init__(self):
         super().__init__()
 
-    def forward(self, xt, t, mask=None, cond_sampler=None, imf_train=False):
+    def forward(self, xt, t, cond_sampler=None, imf_train=False):
         """
         xt: (*, T, D)
         t: (T,)
@@ -96,24 +95,21 @@ class QuadraticStateCost(torch.nn.Module):
             mean_sq_norm_y[i] = (self.y_list[i] ** 2).sum(dim=-1).mean().to(self.device)
         return mean_y, mean_sq_norm_y
 
-    def attraction_cost(self, xt, t, mask):
+    def attraction_cost(self, xt, t):
         """ Vectorized version of the quadratic state cost function.
         - xt: (*, T, D)
         - t: (T,):   -> cost time indexes (between 0 and K-1)
-        - mask: (T,) -> does t has to be taken into account in the final cost ? (necessary due to vectorization)
 
-        ---> (*, T) -> filled of zeros according to ~mask """
+        ---> (*, T) """
         cost = 0.5 * (xt ** 2).sum(dim=-1) / self.cost_std ** 2  # (*, T)
         cost += 0.5 * self.mean_sq_norm_y[t] / self.cost_std ** 2  # (T,)
         cost -= (xt * self.mean_y[t]).sum(dim=-1) / self.cost_std ** 2  # (*, T)
-        cost *= mask  # (*, T)
         return cost
 
-    def forward(self, xt, t, mask, cond_sampler=None, imf_train=False):
+    def forward(self, xt, t, cond_sampler=None, imf_train=False):
         """
         xt: (*, T, D)
         t: (T,)
-        mask: (T,)
         ===
         cost: (*, T)
         """
@@ -121,22 +117,22 @@ class QuadraticStateCost(torch.nn.Module):
         assert t.shape == (T,)
         assert self.attr > 0
 
-        V = self.attr * self.attraction_cost(xt, t, mask)
+        V = self.attr * self.attraction_cost(xt, t)
 
         cost_times = self.y_times[t]  # (T,)
 
         if imf_train:
             # used in Markovian projection training
             if self.ent > 0:
-                V = V + self.ent * batch_entropy_cost(xt, cost_times, cond_sampler, self.num_s_per_t) * mask
+                V = V + self.ent * batch_entropy_cost(xt, cost_times, cond_sampler, self.num_s_per_t)
             elif self.cgst > 0:
-                V = V + self.cgst * batch_congestion_cost(xt, cost_times, cond_sampler, self.num_s_per_t) * mask
+                V = V + self.cgst * batch_congestion_cost(xt, cost_times, cond_sampler, self.num_s_per_t)
         else:
             # used in KL loss evaluation or conditional sampler fitting
             if self.ent > 0:
-                V = V + self.ent * entropy_cost(xt, cost_times, cond_sampler) * mask
+                V = V + self.ent * entropy_cost(xt, cost_times, cond_sampler)
             elif self.cgst > 0:
-                V = V + self.cgst * congestion_cost(xt) * mask
+                V = V + self.cgst * congestion_cost(xt)
 
         assert V.shape == xt.shape[:-1]
         return V
@@ -159,7 +155,7 @@ class CrowdNavStateCost(torch.nn.Module):
         self.obstacle_cost = build_obstacle_cost(cost_name)
         self.num_s_per_t = num_s_per_t
 
-    def forward(self, xt, t, mask=None, cond_sampler=None, imf_train=False):
+    def forward(self, xt, t, cond_sampler=None, imf_train=False):
         """
         xt: (*, T, D)
         t: (T,)

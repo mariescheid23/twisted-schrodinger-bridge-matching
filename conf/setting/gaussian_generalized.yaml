@@ -1,6 +1,6 @@
 # @package _global_
 
-setting_name: gaussian_generalized
+setting_name: gaussian_generalized_tsbm
 cost_name: quadratic
 dim: 2
 
@@ -12,8 +12,8 @@ dataset:
   mu_1: [10, 2.5]
   var_0: 0.2
   var_1: 0.5
-  dataset_size: 2048 # 8192
-  test_dataset_size: 2048
+  dataset_size: 1024 # 8192
+  test_dataset_size: 1024
 
 # cost
 quad_cost:
@@ -21,12 +21,12 @@ quad_cost:
   ent: 0.                                      # entropy cost
   cgst: 0.                                     # congestion cost
   compute_ground_truth: False                  # True only in the Gaussian SB setting
-  y_times: [ 0.7, 1.0 ]                        # cost times (>0 and <T)
+  y_times: [0.65, 1.60]                        # cost times (>0 and <T)
   cost_std: 0.05
   y_cfg:                                       # prior sample config
     setting: default
     y_types: [gmm, gaussian]                    # gaussian,gmm
-    y_centers: [[[-3,5], [-3,0]], [3,-5]]       # centers of prior samples
+    y_centers: [[[-3,5], [-3,0]], [5,-7.5]]     # centers of prior samples
     y_vars: [0.5, 0.5]                          # vars of prior samples
     y_nbs: [ 50, 10 ]                           # nbs of prior samples
     seed: ${seed}

@@ -79,7 +79,7 @@ def compute_kl_path_metric_discrete(all_x, all_pred, ts, state_cost):
     assert ts.shape == (T,)
 
     K = state_cost.K  # nb of cost times
-    cost_times = state_cost.y_times.to('cpu')  # discrete cost times
+    cost_times = state_cost.y_times  # discrete cost times
     assert cost_times.shape == (K,)
 
     # get the x to eval with the state cost
@@ -91,7 +91,7 @@ def compute_kl_path_metric_discrete(all_x, all_pred, ts, state_cost):
     cost_c = 0.5 * (all_pred ** 2).sum(dim=-1)
     assert cost_c.shape == (B, T)
     # all cost times are visited exactly once
-    cost_s = state_cost(x_eval.unsqueeze(1), torch.arange(K), mask=torch.ones((K,), dtype=torch.bool).to(x_eval))
+    cost_s = state_cost(x_eval.unsqueeze(1), torch.arange(K))
     cost_s = cost_s.squeeze(1)
     assert cost_s.shape == (B, K)
 

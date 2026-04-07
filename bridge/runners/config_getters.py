@@ -42,6 +42,8 @@ def get_state_cost(args):
     state_cost_tag = getattr(args, COST_NAME)
     if state_cost_tag == ZERO:
         V = ZeroStateCost()
+        V.max_t_cost = args.T
+        V.min_t_cost = 0.
     elif state_cost_tag == QUADRATIC:
         V = QuadraticStateCost(dim=args.dim,
                                t_final=args.T,
@@ -54,12 +56,16 @@ def get_state_cost(args):
                                cgst=args.quad_cost.cgst,
                                num_s_per_t=args.num_s_per_t
                                )
+        V.max_t_cost = args.T
+        V.min_t_cost = 0.
     elif state_cost_tag in [GMM, STUNNEL, VNECK, DRUNKEN_SPIDER]:
         V = CrowdNavStateCost(cost_name=state_cost_tag,
                               obs=args.crowd_navig_cost.obs,
                               ent=args.crowd_navig_cost.ent,
                               cgst=args.crowd_navig_cost.cgst,
                               num_s_per_t=args.num_s_per_t)
+        V.max_t_cost = args.max_t_cost
+        V.min_t_cost = args.min_t_cost
     return V
 
 
@@ -70,7 +76,7 @@ MODEL = 'Model'
 BASIC_MLP = 'Basic'
 
 
-def get_model(args):
+def get_model(args, fb):
     model_tag = getattr(args, MODEL)
 
     if model_tag == BASIC_MLP:
@@ -78,18 +84,30 @@ def get_model(args):
                            hidden_dim=args.model.hidden_dim,
                            num_hidden_layers=args.model.num_hidden_layers,
                            time_embed_dim=args.model.time_embed_dim,
-                           activate_final=args.model.activate_final)
+                           activate_final=args.model.activate_final,
+                           t_final=args.T)
+        control_variate_net = ControlVariateNetwork(num_hidden_layers=args.control_variate.num_hidden_layers,
+                                                    time_embed_dim=args.control_variate.time_embed_dim,
+                                                    t_final=args.T,
+                                                    degree=args.control_variate.degree,
+                                                    forward_or_backward=fb
+                                                    )
 
-    return net
+    return net, control_variate_net
 
 
 # Optimizer
 # --------------------------------------------------------------------------------
 
-def get_optimizer(net, args):
-    lr = args.sbm_lr
-    optimizer = torch.optim.Adam(net.parameters(), lr=lr)
-    return optimizer
+def get_optimizer(net, cv_net, args):
+    sbm_lr = args.sbm_lr
+    cv_lr = args.cv_lr
+    optimizer_args = [
+        {"params": net.parameters(), "lr": sbm_lr},
+    ]
+    if cv_net is not None:
+        optimizer_args.append({"params": cv_net.parameters(), "lr": cv_lr})
+    return torch.optim.Adam(optimizer_args)
 
 
 # Dataset

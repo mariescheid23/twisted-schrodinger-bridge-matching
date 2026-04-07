@@ -1,7 +1,0 @@
-# @package _global_
-
-cond_sampler_name: mcmc
-
-mcmc:
-
-  N_mean: 15  # number of control points

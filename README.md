@@ -187,6 +187,15 @@ on the right, the result after pursuing training the forward Markovian loss for 
 The results are pretty good, however worse than GSBM for the same computational budget. In this case, the potential times are sufficiently close to teh time boundaries, 
 so we do not observe the same issue as in the Gaussian SB case.
 
+To isolate the effect of control variate, I ran the same experiment by just changing `use_control_variate: False`.
+Here is the result after training (from scratch) the forward Markovian loss for 2500 epochs:
+<p align="center">
+  <img src="assets/gaussian_generalized_sb_f_2500_epochs_no_cv.gif" width="45%" />
+</p>
+
+It clearly shows that TSBM simply does not work without control variates :)
+
+
 ### Stunnel crowd navigation experiment (continuous time potential)
 
 Change `setting` in config file `config.yaml` to `stunnel`, set
@@ -216,11 +225,21 @@ on the right, the result after pursuing training the backward Markovian loss for
 
 In this setting, the annealing strategy is necessary to stabilize training from scratch (so only at the initialization forward and backward iterations). 
 I found out that this setting better preserves the boundary marginals rather than the canonical setting 
-(`max_ratio_annealing: 1.0`, `max_t_cost: 1.0`, `min_t_cost: 0.`). 
+(`max_ratio_annealing: 1.0`, `max_t_cost: 1.0`, `min_t_cost: 0.`). Good sign : the total cost decreases between the two steps !
 
-Good sign : the total cost decreases between the two steps.
+To isolate the effect of control variate, I ran the same experiment by just changing `use_control_variate: False`.
+Here is the result after training (from scratch) the forward Markovian loss for 2500 epochs:
+<p align="center">
+  <img src="assets/stunnel_f_2500_epochs_no_cv.gif" width="45%" />
+</p>
 
-**Conclusion**: as such, TSBM is more competitive than GSBM only in the continuous-time setting, it is uncertain in the discrete time setting.
+It clearly shows that using control variates is useful; this is also confirmed by metrics.
+
+**Overall TSBM conclusions**: 
+- continuous time (TSBM >= GSBM): **always use control variates !**,  use annealing if training from scratch (do not make it too fast), control carefully when to delete the potential terms in the loss on $[0,T]$, control carefully the rescaling parameter before the potential term (`max_ratio_annealing`)
+- discrete time (TSBM < GSBM) : **always use control variates !**, annealing is not necessary. However, there is the TSBM issue reported above : when the observation time is far from the starting time, the state cost is not well minimized. I hope the bidirectional strategy will improve on this (typically, forward and backward performances are inverse of each other, so doing bidirectional to average the two performances make sense).
+- objective value (TSBM > GSBM) : exploiting directly the state cost really helps
+- marginal constraint (GSBM > TSBM) : GSBM is always better on this point, I don't really know how to fix it...
 
 ### Remarks
 - The original crowd navigation costs used in GSBM do not work within the TSBM setting: this is due
@@ -244,7 +263,8 @@ and this works better.
 ## TODO Général
 - avoir accès à une infrastructure SLURM pour lancer du code à grande échelle
 - investiguer dans la littérature les potentiels pour du single cell
-- améliorer TSBM avec un potentiel en temps discret
+- améliorer TSBM avec un potentiel en temps discret (le bidirectionnel devrait déjà pas mal aider)
+- trouver comment respecter mieux les boundary marginal constraints avec TSBM
 - faire une ablation study du setting ground_truth sb TSBM vs GSBM avec dimension croissante pour voir si TSBM gagne qqch
 - faire une ablation study spécifique sur la projection réciproque GSBM vs TSBM (a priori pas de différence dans un cas gaussien)
 - faire une ablation study avec/sans control variate

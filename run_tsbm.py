@@ -30,7 +30,11 @@ def run(args):
     accelerator.print('Number of parameters for velocity drift:',
                       sum(p.numel() for p in imf.net['f'].parameters()))
     if args.use_control_variate:
-        accelerator.print(imf.cv_net['f'])
-        accelerator.print('Number of parameters for control variate:',
-                          sum(p.numel() for p in imf.cv_net['f'].parameters()))
+        cv_net = imf.get_cv_net('f')
+        accelerator.print(cv_net)
+        accelerator.print(
+            'Number of parameters for control variate:',
+            sum(p.numel() for p in cv_net.parameters())
+        )
+        
     imf.train()

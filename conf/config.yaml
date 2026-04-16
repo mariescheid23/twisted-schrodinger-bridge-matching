@@ -5,14 +5,14 @@ defaults:
   # - launcher: slurm_gpu
   - job
   - model: basic
-  - setting: stunnel # dsbm_toy // stunnel  // gaussian_generalized, gaussian_sb
+  - setting: kl_div # dsbm_toy // stunnel  // gaussian_generalized, gaussian_sb
   # drunken_spider, gmm, vneck are not compatible with TSBM due to vanishing cost gradient
   - cond_sampler: spline
   # - override hydra/launcher: submitit_slurm
 
 name: ${setting_name}
 run: 0
-seed: 0
+seed: 1
 use_default_wandb_name: False
 wandb_id: null # leave as null for wandb to assign this
 
@@ -54,7 +54,7 @@ optimizer_checkpoint_f: ${checkpoint_dir}/
 optimizer_checkpoint_b: ${checkpoint_dir}/
 
 ## Device
-device: mps
+device: cuda
 num_workers: 0
 pin_memory: False
 
@@ -65,13 +65,13 @@ eps_test: 1e-4  # threshold for time boundaries
 sigma: 2.0
 
 ## IMF setting
-outer_iters: 10           # 1 outer iteration = (f,b) or (b,f)
-fb_sequence: [ 'f','b' ]
+outer_iters: 1 #10           # 1 outer iteration = (f,b) or (b,f)
+fb_sequence: [ 'b','f' ]
 first_coupling: ind       # independent initial coupling : no other option !
 
 ## Markovian projection setting
 train_num_steps: 100                # size of SDE discretization
-batch_size: 256                     # batch size of (t,xt)
+batch_size: 128                    # batch size of (t,xt)
 num_s_per_t: 16                     # batch size associated to cost times
 num_epochs: 2500                    # (order of magnitude for GSBM : 3000 epochs for dataset of size 2500 with dim = 2)
 sbm_lr: 3e-4                        # learning rate for velocity field
@@ -79,8 +79,10 @@ loss_scale: False                   # apply DSBM loss rescaling : only active fo
 # control variate for cost term : can be used with TSBM & DSBM (not GSBM)
 use_control_variate: True
 cv_lr: 1e-4
+# shared NN for the score
+shared_NN_score: False
 # linear annealing for cost term
-use_target_annealing: True
+use_target_annealing: False
 max_epoch_annealing: 1200            # needs to be lower than 'num_epochs', only active at the first f/b outer iteration
 max_ratio_annealing: 0.9            # max rescaling factor before the cost term
 # when to active cost term
@@ -98,3 +100,17 @@ cache_batch_size: 1024               # batch size for conditional sampler fittin
 cache_refresh_stride: ${num_epochs}  # every ... out of the nb of epochs, refresh the conditional sampler
 
 
+bidir: null # original setting
+#bidir:
+  #pretrain_epochs: 8
+  #finetune_epochs: 8
+  #pretrain_lr: ${sbm_lr}
+  #finetune_lr: 1e-5 # single lr when shared_NN_score is True
+  #finetune_lr_f: 1e-5
+  #finetune_lr_b: 3e-5
+  #pretrain_cache_refresh_stride: 4
+  #finetune_cache_refresh_stride: 1
+  #finetune_change_epochs: 2
+  #finetune_start_direction: f
+  #pretrain_cv_lr: ${cv_lr}
+  #finetune_cv_lr: 0.0

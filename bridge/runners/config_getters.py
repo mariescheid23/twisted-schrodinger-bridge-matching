@@ -1,9 +1,10 @@
 import torch
 import hydra
 from omegaconf import OmegaConf
+import numpy as np
 from ..models import *
 from ..data.utils import Gaussian, GaussianMixture
-from ..state_cost import ZeroStateCost, CrowdNavStateCost, QuadraticStateCost
+from ..state_cost import ZeroStateCost, CrowdNavStateCost, QuadraticStateCost, KLStateCost
 from .plotters import *
 from torch.utils.data import TensorDataset
 import os
@@ -25,6 +26,9 @@ def get_plotter(runner, args):
             return GaussianSBPlotter(runner, args)
         else:
             return SparseTimeStateCostPlotter(runner, args)
+    elif state_cost_tag == KL_div:
+        return KLStateCostPlotter(runner, args)
+
 
 
 # State cost
@@ -36,6 +40,7 @@ STUNNEL = 'stunnel'
 VNECK = 'vneck'
 DRUNKEN_SPIDER = 'drunken_spider'
 QUADRATIC = 'quadratic'
+KL_div = 'kl_div'
 
 
 def get_state_cost(args):
@@ -66,6 +71,26 @@ def get_state_cost(args):
                               num_s_per_t=args.num_s_per_t)
         V.max_t_cost = args.max_t_cost
         V.min_t_cost = args.min_t_cost
+    elif state_cost_tag == KL_div:
+        V = KLStateCost(
+            dim=args.dim,
+            t_final=args.T,
+            kernel_std=args.kl_div.kernel_std,
+            y_times=args.kl_div.y_times,
+            device=args.device,
+            data_path=hydra.utils.to_absolute_path(args.kl_div.data_path),
+            attr=args.kl_div.attr,
+            ent=args.kl_div.ent,
+            cgst=args.kl_div.cgst,
+            num_s_per_t=args.num_s_per_t,
+            max_points_per_time=args.kl_div.max_points_per_time,
+            obs_chunk_size=args.kl_div.obs_chunk_size,
+            seed=args.seed,
+            include_constants=args.kl_div.include_constants,
+        )
+        V.max_t_cost = args.T
+        V.min_t_cost = 0.
+
     return V
 
 
@@ -80,17 +105,22 @@ def get_model(args, fb):
     model_tag = getattr(args, MODEL)
 
     if model_tag == BASIC_MLP:
-        net = ScoreNetwork(data_dim=args.dim,
-                           hidden_dim=args.model.hidden_dim,
-                           num_hidden_layers=args.model.num_hidden_layers,
-                           time_embed_dim=args.model.time_embed_dim,
-                           activate_final=args.model.activate_final,
-                           t_final=args.T)
+        shared_score = bool(getattr(args, "shared_NN_score", False))
+        net = ScoreNetwork(
+            data_dim=args.dim,
+            hidden_dim=args.model.hidden_dim,
+            num_hidden_layers=args.model.num_hidden_layers,
+            time_embed_dim=args.model.time_embed_dim,
+            activate_final=args.model.activate_final,
+            t_final=args.T,
+            shared_NN_score=shared_score,
+        )
+
+
         control_variate_net = ControlVariateNetwork(num_hidden_layers=args.control_variate.num_hidden_layers,
                                                     time_embed_dim=args.control_variate.time_embed_dim,
                                                     t_final=args.T,
                                                     degree=args.control_variate.degree,
-                                                    forward_or_backward=fb
                                                     )
 
     return net, control_variate_net
@@ -116,6 +146,18 @@ def get_optimizer(net, cv_net, args):
 DATASET = 'data_name'
 DATASET_GAUSSIAN = 'gaussian'
 DATASET_GMM = 'gmm'
+
+DATASET_EB_NPZ = 'eb_npz'
+
+def _sample_rows(x, n, seed):
+    g = torch.Generator()
+    g.manual_seed(seed)
+    if x.shape[0] >= n:
+        idx = torch.randperm(x.shape[0], generator=g)[:n]
+    else:
+        idx = torch.randint(0, x.shape[0], (n,), generator=g)
+    return x[idx]
+
 
 
 def get_train_and_test_datasets(args):
@@ -143,6 +185,21 @@ def get_train_and_test_datasets(args):
         x1 = p1(args.dataset.dataset_size + args.dataset.test_dataset_size)
         final_ds = TensorDataset(x1[:args.dataset.dataset_size])
         test_final_ds = TensorDataset(x1[args.dataset.dataset_size:])
+
+    elif dataset_tag == DATASET_EB_NPZ:
+        payload = np.load(hydra.utils.to_absolute_path(args.dataset.npz_path), allow_pickle=False)
+        shape_x = (args.dim,)
+
+        x0_train = torch.from_numpy(payload["x0_train"]).float()
+        x0_test = torch.from_numpy(payload["x0_test"]).float()
+        xT_train = torch.from_numpy(payload["xT_train"]).float()
+        xT_test = torch.from_numpy(payload["xT_test"]).float()
+
+        init_ds = TensorDataset(_sample_rows(x0_train, args.dataset.dataset_size, args.seed))
+        final_ds = TensorDataset(_sample_rows(xT_train, args.dataset.dataset_size, args.seed + 1))
+        test_init_ds = TensorDataset(_sample_rows(x0_test, args.dataset.test_dataset_size, args.seed + 2))
+        test_final_ds = TensorDataset(_sample_rows(xT_test, args.dataset.test_dataset_size, args.seed + 3))
+
 
     return init_ds, final_ds, test_init_ds, test_final_ds, shape_x
 

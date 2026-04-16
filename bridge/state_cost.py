@@ -1,5 +1,6 @@
 import torch
 import math
+import numpy as np
 import torch.nn.functional as F
 from torch.distributions import Normal, Independent
 from .data.utils import Gaussian, GaussianMixture
@@ -337,7 +338,8 @@ def obstacle_cost_vneck(xt):
 
 # INTERACTION cost functions: BATCHED versions (Markovian projection)
 
-def batch_entropy_cost(xt, t, cond_sampler, S, stabilize=True):
+def batch_entropy_cost(xt, t, 
+cond_sampler, S, stabilize=True):
     """
     Args:
     - xt: (B*S, D)
@@ -535,3 +537,185 @@ def congestion_cost(xt):
     congestion = 2.0 / (dist + 1.0)
     assert congestion.shape == xt.shape[:-1]
     return congestion
+
+
+class KLStateCost(torch.nn.Module):
+    """
+    Discrete-time snapshot potential based on
+
+        U_k(x) = -log mu_k(x),
+
+    where
+        mu_k(x) = (1 / M_k) sum_m N(x ; y_m^(k), sigma^2 I).
+
+    This is the explicit KL divergence part of KL(p_t || mu_k).
+    The full Gaussian normalizing constant is included if include_constants=True.
+    """
+
+    def __init__(
+        self,
+        dim,
+        t_final,
+        kernel_std,
+        y_times,
+        device,
+        data_path=None,
+        obs_list=None,
+        attr=1.0,
+        ent=0.0,
+        cgst=0.0,
+        num_s_per_t=1,
+        max_points_per_time=None,
+        obs_chunk_size=1024,
+        seed=0,
+        include_constants=True,
+    ):
+        super().__init__()
+
+        self.dim = dim
+        self.t_final = t_final
+        self.device = device
+
+        self.attr = attr
+        self.ent = ent
+        self.cgst = cgst
+        self.num_s_per_t = num_s_per_t
+
+        self.kernel_std = float(kernel_std)
+        self.sigma2 = self.kernel_std ** 2
+        self.obs_chunk_size = int(obs_chunk_size)
+        self.include_constants = bool(include_constants)
+
+        self.K = len(y_times)
+        self.y_times = torch.tensor(y_times, dtype=torch.float32, device=device)
+
+        if obs_list is None and data_path is None:
+            raise ValueError("Provide either obs_list or data_path.")
+
+        rng = np.random.default_rng(seed)
+        self.y_list = []
+
+        payload = None
+        if obs_list is None:
+            payload = np.load(data_path, allow_pickle=False)
+            if y_times is None:
+                if "y_times" not in payload:
+                    raise ValueError("y_times is None and not found in npz.")
+                y_times = payload["y_times"].tolist()
+
+        self.K = len(y_times)
+        self.y_times = torch.tensor(y_times, dtype=torch.float32, device=device)
+
+        if obs_list is not None:
+            assert len(obs_list) == self.K, "obs_list must have length K."
+            raw_list = obs_list
+        else:
+            obs_days = payload["obs_days"].tolist()
+            assert len(obs_days) == self.K, "Mismatch between y_times and obs_days."
+            raw_list = [payload[f"obs_x_day_{day}"] for day in obs_days]
+
+
+        for y in raw_list:
+            if isinstance(y, torch.Tensor):
+                y_np = y.detach().cpu().numpy().astype(np.float32)
+            else:
+                y_np = np.asarray(y, dtype=np.float32)
+
+            assert y_np.ndim == 2 and y_np.shape[1] == self.dim, \
+                "Each snapshot must have shape (M_k, dim)."
+
+            if max_points_per_time is not None and y_np.shape[0] > max_points_per_time:
+                idx = rng.choice(y_np.shape[0], size=max_points_per_time, replace=False)
+                y_np = y_np[idx]
+
+            self.y_list.append(torch.from_numpy(y_np).to(device))
+
+        self.gaussian_const = 0.5 * self.dim * math.log(2.0 * math.pi * self.sigma2)
+
+    def _sqdist(self, x, y):
+        return torch.cdist(x, y).pow(2)
+
+    def _neg_log_mu(self, x, y):
+        """
+        x: (N, D)
+        y: (M, D)
+        returns: (N,)
+        """
+        assert x.ndim == 2 and y.ndim == 2
+        M = y.shape[0]
+
+        running = None
+        for y_chunk in y.split(self.obs_chunk_size, dim=0):
+            logits = -self._sqdist(x, y_chunk) / (2.0 * self.sigma2)   # (N, m)
+            chunk_lse = torch.logsumexp(logits, dim=1)                 # (N,)
+            running = chunk_lse if running is None else torch.logaddexp(running, chunk_lse)
+
+        out = math.log(M) - running
+        if self.include_constants:
+            out = out + self.gaussian_const
+
+        return out
+
+    def attraction_cost(self, xt, t):
+        """
+        Training case:
+            xt: (N, D)
+            t:  (N,)
+            returns: (N,)
+
+        Eval / spline-fitting case:
+            xt: (..., T, D)
+            t:  (T,)
+            returns: (..., T)
+        """
+        if xt.ndim == 2:
+            t = t.reshape(-1).long().to(xt.device)
+            assert xt.shape[0] == t.shape[0]
+
+            out = torch.zeros(xt.shape[0], device=xt.device, dtype=xt.dtype)
+            active_times = torch.unique(t).detach().cpu().tolist()
+
+            for k in active_times:
+                idx = (t == int(k))
+                out[idx] = self._neg_log_mu(xt[idx], self.y_list[int(k)])
+
+            return out
+
+        T, D = xt.shape[-2:]
+        assert D == self.dim
+        assert t.shape == (T,)
+
+        t = t.long().to(xt.device)
+        out = torch.zeros(xt.shape[:-1], device=xt.device, dtype=xt.dtype)
+
+        for j in range(T):
+            xj = xt[..., j, :].reshape(-1, self.dim)
+            out[..., j] = self._neg_log_mu(
+                xj,
+                self.y_list[int(t[j].item())],
+            ).reshape(xt.shape[:-2])
+
+        return out
+
+    def forward(self, xt, t, cond_sampler=None, imf_train=False):
+        V = self.attr * self.attraction_cost(xt, t)
+
+        cost_times = self.y_times[t.long().to(self.y_times.device)]
+
+        if imf_train:
+            if self.ent > 0:
+                V = V + self.ent * batch_entropy_cost(
+                    xt, cost_times, cond_sampler, self.num_s_per_t
+                )
+            elif self.cgst > 0:
+                V = V + self.cgst * batch_congestion_cost(
+                    xt, cost_times, cond_sampler, self.num_s_per_t
+                )
+        else:
+            if self.ent > 0:
+                V = V + self.ent * entropy_cost(xt, cost_times, cond_sampler)
+            elif self.cgst > 0:
+                V = V + self.cgst * congestion_cost(xt)
+
+        return V
+

@@ -133,7 +133,7 @@ class Twisted_BM_ZeroCost(Twisted_BM):
             x1_ = x1.unsqueeze(1).expand(-1, S, *size_no_expand).reshape(B * S, *self.d_x)
 
             # evaluate cv_net in s and t
-            A_cv, B_cv = cv_net(t_, s)  # both (B*S,1)
+            A_cv, B_cv = cv_net(t_, s, fb=fb )  # both (B*S,1)
 
         if self.loss_param == 'denoiser':
             if cv_net is None:
@@ -292,7 +292,8 @@ class Twisted_BM_GeneralCost(Twisted_BM):
                 # evaluate cv_net in s and t
                 A_cv, B_cv, C_cv = cv_net(t,
                                           cv_s_times,
-                                          s,
+                                          fb=fb,
+                                          target_s = s,
                                           disc_cost_times=disc_cost_times)  # each (B*S,1)
                 # continuous time : cv_s_times=s: times
                 # discrete time : cv_s_times: times, s: indexes

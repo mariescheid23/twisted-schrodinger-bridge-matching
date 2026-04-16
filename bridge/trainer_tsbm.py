@@ -23,7 +23,28 @@ from .runners import *
 from .runners.config_getters import get_model, get_optimizer, get_plotter, get_logger, get_state_cost
 from .runners.plotters import save_fig
 
-DISC_STATE_COSTS = ['quadratic']  # discrete time state cost names
+from .spline.gaussian_path import StdSpline 
+
+DISC_STATE_COSTS = ['quadratic', 'kl_div']  # discrete time state cost names
+
+# Helper function in case we use the bidirectional objective
+def _cfg_get(cfg, name, default):
+    if cfg is None:
+        return default
+    try:
+        value = getattr(cfg, name)
+    except Exception:
+        return default
+    return default if value is None else value
+
+class DirectionalScoreWrapper(torch.nn.Module):
+    def __init__(self, net, fb):
+        super().__init__()
+        self.net=net
+        self.fb=fb
+
+    def forward(self, x,t):
+        return(self.net(x,t, fb=self.fb))
 
 
 class TSBM:
@@ -97,6 +118,13 @@ class TSBM:
         self.ckpt_dir = self.args.checkpoint_dir
         self.build_checkpoints()
 
+        # get bidir
+        self.bidir_cfg = _cfg_get(args, "bidir", None)
+        self.use_bidir = self.bidir_cfg is not None
+        self.shared_NN_score=bool(_cfg_get(args, "shared_NN_score", False))
+        if self.shared_NN_score:
+            assert self.use_bidir, "shared_NN_score is only supported with bidir training"
+
         # get models
         self.build_models()
 
@@ -123,6 +151,18 @@ class TSBM:
     # - x0 refers to time 0
     # - x1 refers to time T
     # - when sampling from backward SDE 0 ->T, we evaluate the net from T to 0
+
+    def get_cv_net(self, fb):
+        if not self.use_control_variate:
+            return None
+        if self.use_bidir:
+            return self.cv_net_shared
+        return self.cv_net[fb]
+
+    def score_forward(self, fb, x,t):
+        if self.shared_NN_score:
+            return(self.net[fb](x,t,fb=fb))
+        return(self.net[fb](x,t))
 
     def set_seed(self, seed=0):
         torch.manual_seed(seed)
@@ -232,20 +272,73 @@ class TSBM:
             print(f"Starting training from scratch.")
 
     def build_models(self):
-        net_f, cv_net_f = get_model(self.args, 'f')
-        net_b, cv_net_b = get_model(self.args, 'b')
+        if self.use_bidir and self.shared_NN_score:
+            self.net_shared=None
+            self.cv_net_shared=None
+
+            net_shared, cv_net_shared=get_model(self.args, 'f')
+
+            if self.resume:
+                if self.resume_f and self.resume_b:
+                    score_ckpt=self.checkpoint_f if self.checkpoint_pass == "f" else self.checkpoint_b
+                elif self.resume_f:
+                    score_ckpt = self.checkpoint_f
+                elif self.resume_b:
+                    score_ckpt = self.checkpoint_b
+                else:
+                    score_ckpt = None
+
+                if score_ckpt is not None:
+                    try:
+                        net_shared.load_state_dict(torch.load(score_ckpt))
+                    except:
+                        state_dict = torch.load(score_ckpt)
+                        net_shared.load_state_dict(get_state_dict(state_dict))
+
+                if self.use_control_variate and (self.resume_f or self.resume_b):
+                    if self.resume_f and self.resume_b:
+                        cv_ckpt = self.checkpoint_cv_f if self.checkpoint_pass == "f" else self.checkpoint_cv_b
+                    elif self.resume_f:
+                        cv_ckpt = self.checkpoint_cv_f
+                    else:
+                        cv_ckpt = self.checkpoint_cv_b
+                    try:
+                        cv_net_shared.load_state_dict(torch.load(cv_ckpt))
+                    except:
+                        state_dict_cv = torch.load(cv_ckpt)
+                        cv_net_shared.load_state_dict(get_state_dict(state_dict_cv))
+
+            self.net_shared = self.accelerator.prepare(net_shared)
+            self.net = {"f": self.net_shared, "b": self.net_shared}
+
+            if not self.use_control_variate:
+                self.cv_net = {"f": None, "b": None}
+                self.cv_net_shared = None
+            else:
+                self.cv_net_shared = self.accelerator.prepare(cv_net_shared)
+                self.cv_net = {"f": None, "b": None}
+            return                    
+
+        self.cv_net_shared = None
+
+        if self.use_bidir:
+            net_f, cv_net_shared = get_model(self.args, "f")
+            net_b, _ = get_model(self.args, "b")
+        else:
+            net_f, cv_net_f = get_model(self.args, "f")
+            net_b, cv_net_b = get_model(self.args, "b")
 
         if self.resume:
             if self.resume_f:
                 try:
                     net_f.load_state_dict(torch.load(self.checkpoint_f))
-                    if self.use_control_variate:
+                    if self.use_control_variate and not self.use_bidir:
                         cv_net_f.load_state_dict(torch.load(self.checkpoint_cv_f))
                 except:
                     state_dict = torch.load(self.checkpoint_f)
                     new_state_dict = get_state_dict(state_dict)
                     net_f.load_state_dict(new_state_dict)
-                    if self.use_control_variate:
+                    if self.use_control_variate and not self.use_bidir:
                         state_dict_cv = torch.load(self.checkpoint_cv_f)
                         new_state_dict_cv = get_state_dict(state_dict_cv)
                         cv_net_f.load_state_dict(new_state_dict_cv)
@@ -253,30 +346,78 @@ class TSBM:
             if self.resume_b:
                 try:
                     net_b.load_state_dict(torch.load(self.checkpoint_b))
-                    if self.use_control_variate:
+                    if self.use_control_variate and not self.use_bidir:
                         cv_net_b.load_state_dict(torch.load(self.checkpoint_cv_b))
                 except:
                     state_dict = torch.load(self.checkpoint_b)
                     new_state_dict = get_state_dict(state_dict)
                     net_b.load_state_dict(new_state_dict)
-                    if self.use_control_variate:
+                    if self.use_control_variate and not self.use_bidir:
                         state_dict_cv = torch.load(self.checkpoint_cv_b)
                         new_state_dict_cv = get_state_dict(state_dict_cv)
                         cv_net_b.load_state_dict(new_state_dict_cv)
 
+            if self.use_bidir and self.use_control_variate and (self.resume_f or self.resume_b):
+                cv_ckpt = self.checkpoint_cv_f if self.resume_f else self.checkpoint_cv_b
+                try:
+                    cv_net_shared.load_state_dict(torch.load(cv_ckpt))
+                except:
+                    state_dict_cv = torch.load(cv_ckpt)
+                    new_state_dict_cv = get_state_dict(state_dict_cv)
+                    cv_net_shared.load_state_dict(new_state_dict_cv)
+
         net_f = self.accelerator.prepare(net_f)
         net_b = self.accelerator.prepare(net_b)
-        self.net = torch.nn.ModuleDict({'f': net_f, 'b': net_b})
-        if self.use_control_variate:
+        self.net = torch.nn.ModuleDict({"f": net_f, "b": net_b})
+
+        if not self.use_control_variate:
+            self.cv_net = {"f": None, "b": None}
+            self.cv_net_shared = None
+        elif self.use_bidir:
+            self.cv_net_shared = self.accelerator.prepare(cv_net_shared)
+            self.cv_net = {"f": None, "b": None}
+        else:
             cv_net_f = self.accelerator.prepare(cv_net_f)
             cv_net_b = self.accelerator.prepare(cv_net_b)
-            self.cv_net = torch.nn.ModuleDict({'f': cv_net_f, 'b': cv_net_b})
-        else:
-            self.cv_net = {'f': None, 'b': None}
+            self.cv_net = torch.nn.ModuleDict({"f": cv_net_f, "b": cv_net_b})
 
     def build_optimizers(self):
-        optimizer_f = get_optimizer(self.net['f'], self.cv_net['f'], self.args)
-        optimizer_b = get_optimizer(self.net['b'], self.cv_net['b'], self.args)
+        if self.use_bidir and self.shared_NN_score:
+            optimizer_shared = get_optimizer(self.net_shared, None, self.args)
+            if self.use_control_variate:
+                self.cv_optimizer = torch.optim.Adam(
+                    [{"params": self.cv_net_shared.parameters(), "lr": self.args.cv_lr}])
+            else:
+                self.cv_optimizer = None
+
+            if self.resume:
+                if self.resume_f and self.resume_b:
+                    opt_ckpt = self.optimizer_checkpoint_f if self.checkpoint_pass == "f" else self.optimizer_checkpoint_b
+                elif self.resume_f:
+                    opt_ckpt = self.optimizer_checkpoint_f
+                elif self.resume_b:
+                    opt_ckpt = self.optimizer_checkpoint_b
+                else:
+                    opt_ckpt = None
+                if opt_ckpt is not None:
+                    optimizer_shared.load_state_dict(torch.load(opt_ckpt))
+
+            self.optimizer = {"f": optimizer_shared, "b": optimizer_shared}
+            return
+
+        if self.use_bidir:
+            optimizer_f = get_optimizer(self.net["f"], None, self.args)
+            optimizer_b = get_optimizer(self.net["b"], None, self.args)
+            if self.use_control_variate:
+                self.cv_optimizer = torch.optim.Adam(
+                    [{"params": self.cv_net_shared.parameters(), "lr": self.args.cv_lr}]
+                )
+            else:
+                self.cv_optimizer = None
+        else:
+            optimizer_f = get_optimizer(self.net["f"], self.cv_net["f"], self.args)
+            optimizer_b = get_optimizer(self.net["b"], self.cv_net["b"], self.args)
+            self.cv_optimizer = None
 
         if self.resume:
             if self.resume_f:
@@ -284,22 +425,26 @@ class TSBM:
             if self.resume_b:
                 optimizer_b.load_state_dict(torch.load(self.optimizer_checkpoint_b))
 
-        self.optimizer = {'f': optimizer_f, 'b': optimizer_b}
+        self.optimizer = {"f": optimizer_f, "b": optimizer_b}
 
     def get_logger(self, name='logs'):
         return get_logger(self.args, name)
 
     def get_plotter(self):
         return get_plotter(self, self.args)
-
+    
     def accelerate(self, forward_or_backward):
+        if self.use_bidir:
+            return
+
         if self.use_control_variate:
-            (self.net[forward_or_backward], self.cv_net[forward_or_backward],
-             self.optimizer[forward_or_backward]) = self.accelerator.prepare(
-                self.net[forward_or_backward], self.cv_net[forward_or_backward], self.optimizer[forward_or_backward])
+            (self.net[forward_or_backward], self.cv_net[forward_or_backward], 
+             self.optimizer[forward_or_backward],) = self.accelerator.prepare(self.net[forward_or_backward], self.cv_net[forward_or_backward],
+                                       self.optimizer[forward_or_backward],)
         else:
-            (self.net[forward_or_backward], self.optimizer[forward_or_backward]) = self.accelerator.prepare(
-                self.net[forward_or_backward], self.optimizer[forward_or_backward])
+            (self.net[forward_or_backward], 
+             self.optimizer[forward_or_backward],) = self.accelerator.prepare( self.net[forward_or_backward],
+                                       self.optimizer[forward_or_backward],)
 
     def build_dataloader(self, ds, batch_size, shuffle=True, drop_last=True, repeat=True):
         def worker_init_fn(worker_id):
@@ -336,6 +481,8 @@ class TSBM:
 
     def get_sample_net(self, fb):
         sample_net = self.net[fb]
+        if self.shared_NN_score:
+            sample_net=DirectionalScoreWrapper(sample_net, fb)
         sample_net = sample_net.to(self.device)
         sample_net.eval()
         return sample_net
@@ -352,68 +499,89 @@ class TSBM:
         t_space = ts[index_to_save]
         return t_space
 
-    def build_cache_dataloader(self, forward_or_backward, n, first_it=False):
+    def build_cache_dataloader(self, forward_or_backward, n, first_it=False, use_bidir=False):
         """
-        Builds a cache dataloader based on the Reciprocal projection in direction forward_or_backward at iteration n.
-        - if first_it : initializes the control points with the linear interpolant
-        - else: initializes the control points by sampling from the previous learned SDE at the mean control times
-        Then, applies the variational optimization to build the cache dataloader (this stage is skipped in DSBM).
-        """
+        Builds a cache dataloader over the initial and final datasets used in training of Markovian projection
+        in direction forward_or_backward at iteration n."""
 
-        sample_direction, _ = self.compute_prev_it(forward_or_backward, n)
+        sample_direction, _ = self.compute_prev_it(forward_or_backward, n) # opposite of the direction being trained in trainer.tsbm
         sample_net = self.get_sample_net(sample_direction)
         control_point_times = self.get_control_point_times(sample_direction)
-        # control times are always given in increasing order
+        # control times are given in increasing order
 
-        # Initial dataset -> build new dataloader
-        self.cache_init_dl = iter(
-            self.build_dataloader(self.init_ds, batch_size=self.cache_batch_size, repeat=False, drop_last=False))
+        if use_bidir: 
+            set_ds= self.final_ds if forward_or_backward=='f' else self.init_ds
+            set_dl = iter(self.build_dataloader(set_ds, batch_size=self.cache_batch_size, repeat=False, drop_last=False) )
+            num_batches = math.ceil(len(set_ds)/ self.cache_batch_size )
 
-        # Final dataset -> build new dataloader
-        self.cache_final_dl = iter(
-            self.build_dataloader(self.final_ds, batch_size=self.cache_batch_size, repeat=False, drop_last=False))
+        else:
+            # Initial dataset -> build new dataloader
+            self.cache_init_dl = iter(
+                self.build_dataloader(self.init_ds, batch_size=self.cache_batch_size, repeat=False, drop_last=False))
 
-        num_batches = math.ceil(self.len_ds / self.cache_batch_size)
+            # Final dataset -> build new dataloader
+            self.cache_final_dl = iter(
+                self.build_dataloader(self.final_ds, batch_size=self.cache_batch_size, repeat=False, drop_last=False))
+
+            num_batches = math.ceil(self.len_ds / self.cache_batch_size)
 
         self.accelerator.print(f"Building Conditional Sampler from {num_batches} data batches...")
         cond_outputs = []
         start = time.time()
 
         for index_batch in range(num_batches):
-            x0 = next(self.cache_init_dl)[0]
-            x1 = next(self.cache_final_dl)[0]
-            if first_it:
-                # Linear interpolant to initialize the control points
-                control_point_times_ = control_point_times.view(1, self.N_mean, 1)
-                coeff0 = 1. - control_point_times_ / self.T
-                x_t = coeff0 * x0.view(self.cache_batch_size, 1, *self.shape_x) + (1. - coeff0) * x1.view(
-                    self.cache_batch_size, 1, *self.shape_x)
-            else:
-                # Compute the samples from previous SDE to initialize the control points
-                x_start = x0 if sample_direction == 'f' else x1
+            if use_bidir:
+                x_start=next(set_dl)[0]
                 with torch.no_grad():
                     x_t, _, _ = self.langevin.sample_sde(x_start, sample_net, sample_direction,
-                                                         self.sde_ts, self.control_point_indexes)
-                # Update the terminal state with the output of SDE simulation
-                if sample_direction == 'f':
-                    x1 = x_t[:, -1]
+                                                         self.sde_ts, self.control_point_indexes,)
+                if sample_direction=='f':
+                    x0=x_start
+                    x1=x_t[:,-1]
+                else: 
+                    x0=x_t[:,-1]
+                    x1=x_start
+                    x_t= torch.flip(x_t, dims=[1])
+
+            else:
+                x0 = next(self.cache_init_dl)[0]
+                x1 = next(self.cache_final_dl)[0]
+                B = x0.shape[0]
+                if first_it:
+                    # Linear interpolant to initialize the control points
+                    control_point_times_ = control_point_times.view(1, self.N_mean, 1)
+                    coeff0 = 1. - control_point_times_ / self.T
+                    x_t = coeff0 * x0.view(B, 1, *self.shape_x) + (1. - coeff0) * x1.view(
+                        B, 1, *self.shape_x)
                 else:
-                    x0 = x_t[:, -1]
+                    # Compute the samples from previous SDE to initialize the control points
+                    x_start = x0 if sample_direction == 'f' else x1
+                    with torch.no_grad():
+                        x_t, _, _ = self.langevin.sample_sde(x_start, sample_net, sample_direction, 
+                                                            self.sde_ts, self.control_point_indexes)
+                    # Update the terminal state with the output of SDE simulation
+                    if sample_direction == 'f':
+                        x1 = x_t[:, -1]
+                    else:
+                        x0 = x_t[:, -1]
 
-                # Put the trajectory forward in time if needed
-                if sample_direction == "b":
-                    x_t = torch.flip(x_t, dims=[1])
+                    # Put the trajectory forward in time if needed
+                    if sample_direction == "b":
+                        x_t = torch.flip(x_t, dims=[1])
 
-            assert x_t.shape == (self.cache_batch_size, self.N_mean, *self.shape_x)
+                assert x_t.shape == (B, self.N_mean, *self.shape_x)
 
-            # Create and fit the conditional sampler with spline model == Reciprocal projection
-            # nothing happens here in DSBM
+            # Create and fit the conditional sampler: Spline or MCMC
             cond_output = self.fit_conditional_sampler(x0, x1, x_t, control_point_times, forward_or_backward, n,
-                                                       first_it, index_batch)
+                                                    first_it, index_batch)
 
             cond_outputs.append(cond_output)
 
         cache_ds = self.get_conditional_dataset(cond_outputs)
+        if not hasattr(self, "prev_gamma_xs"):
+            self.prev_gamma_xs = {}
+        self.prev_gamma_xs[forward_or_backward] = cache_ds.gamma_xs
+
         # the cache dataset has the same length as init and final datasets
 
         stop = time.time()
@@ -421,7 +589,9 @@ class TSBM:
         self.accelerator.print(f"Cache load time: {stop - start: .2f} s")
 
         self.cache_dl = self.build_dataloader(cache_ds, self.batch_size)
+
         self.clear()
+        return(self.cache_dl)
 
     def train(self):
         """Global function for IMF training: it alternates between f and b outer steps
@@ -660,7 +830,7 @@ class TSBM:
 
         self.net[forward_or_backward] = self.accelerator.unwrap_model(self.net[forward_or_backward])
         if self.use_control_variate:
-            self.cv_net[forward_or_backward] = self.accelerator.unwrap_model(self.cv_net[forward_or_backward])
+            self.cv_net[forward_or_backward] = self.accelerator.unwrap_model( self.cv_net[forward_or_backward] )
         self.clear()
 
         self.step = 1  # to start again a novel IMF step
@@ -682,13 +852,15 @@ class TSBM:
             name_net = f'net_{fb}_{n:03}_{i:07}.ckpt'
             name_net_ckpt = os.path.join(self.ckpt_dir, name_net)
             torch.save(self.accelerator.unwrap_model(self.net[fb]).state_dict(), name_net_ckpt)
-            if self.cv_net[fb] is not None:
+            if self.get_cv_net(fb) is not None:
                 name_cv_net = f'cv_net_{fb}_{n:03}_{i:07}.ckpt'
                 name_cv_net_ckpt = os.path.join(self.ckpt_dir, name_cv_net)
-                torch.save(self.accelerator.unwrap_model(self.cv_net[fb]).state_dict(), name_cv_net_ckpt)
+                torch.save(self.accelerator.unwrap_model(self.get_cv_net(fb)).state_dict(), name_cv_net_ckpt)
             name_opt = f'optimizer_{fb}_{n:03}_{i:07}.ckpt'
             name_opt_ckpt = os.path.join(self.ckpt_dir, name_opt)
-            torch.save(self.optimizer[fb].optimizer.state_dict(), name_opt_ckpt)
+            opt = self.optimizer[fb].optimizer if hasattr(self.optimizer[fb], "optimizer") else self.optimizer[fb]
+            torch.save(opt.state_dict(), name_opt_ckpt)
+
 
     def plot_and_test_step(self, i, n, fb):
         self.set_seed(seed=0 + self.accelerator.process_index)
@@ -840,8 +1012,8 @@ class DSBM(TSBM):
 
         z_t, z_noise_t, z_s = self.get_train_samples_from_bridge(x0, x1, fb, t, s)
 
-        target = self.langevin.get_train_target_from_bridge(x0, x1, z_t, z_noise_t, t, fb, z_s, s, self.cv_net[fb])
-        pred = self.net[fb](z_t, t)
+        target = self.langevin.get_train_target_from_bridge(x0, x1, z_t, z_noise_t, t, fb, z_s, s, self.get_cv_net(fb))
+        pred = self.score_forward(fb,z_t,t)
 
         S = s.shape[1] if s is not None else 1
 
@@ -902,6 +1074,33 @@ class TSBM_Spline(TSBM):
         # Build Langevin sampler
         self.langevin = Twisted_BM_GeneralCost(self.V, self.vi_loss, self.T, self.sigma, self.shape_x, self.loss_param,
                                                self.device)
+
+        if self.use_bidir:
+            self.pretrain_epochs = int(_cfg_get(self.bidir_cfg, "pretrain_epochs", max(1, self.num_epochs // 10)))
+            self.finetune_epochs = int(_cfg_get(self.bidir_cfg, "finetune_epochs", self.num_epochs))
+
+            self.pretrain_cache_refresh_stride = int(
+                _cfg_get(self.bidir_cfg, "pretrain_cache_refresh_stride", self.pretrain_epochs)
+            )
+            self.finetune_cache_refresh_stride = int(
+                _cfg_get(self.bidir_cfg, "finetune_cache_refresh_stride", 1)
+            )
+
+            self.pretrain_lr = float(_cfg_get(self.bidir_cfg, "pretrain_lr", self.args.sbm_lr))
+            self.finetune_lr = float(_cfg_get(self.bidir_cfg, "finetune_lr", 1e-5))
+            self.pretrain_lr_f = float(_cfg_get(self.bidir_cfg, "pretrain_lr_f", self.pretrain_lr))
+            self.pretrain_lr_b = float(_cfg_get(self.bidir_cfg, "pretrain_lr_b", self.pretrain_lr))
+            self.finetune_lr_f = float(_cfg_get(self.bidir_cfg, "finetune_lr_f", self.finetune_lr))
+            self.finetune_lr_b = float(_cfg_get(self.bidir_cfg, "finetune_lr_b", self.finetune_lr))
+
+            self.finetune_change_epochs = int(_cfg_get(self.bidir_cfg, "finetune_change_epochs", 2))
+            self.finetune_start_direction = _cfg_get(self.bidir_cfg, "finetune_start_direction", "f")
+            assert self.finetune_start_direction in ["f", "b"]
+
+            self.pretrain_cv_lr = float(_cfg_get(self.bidir_cfg, "pretrain_cv_lr", self.args.cv_lr))
+            self.finetune_cv_lr = float(_cfg_get(self.bidir_cfg, "finetune_cv_lr", 0.0))
+
+            self.global_step = 0
 
     def build_spline_control_times(self):
         """Builds mean and std control times."""
@@ -999,13 +1198,23 @@ class TSBM_Spline(TSBM):
          """
         # TODO -> Improvement : transmit the stds from the previously learned gpath module instead of setting them to 0
         # TODO -> Requirement : use control_std_indexes instead of control_std_times
-        std_s = torch.zeros(self.cache_batch_size, self.N_std, 1, device=self.device)
+        #std_s = torch.zeros(self.cache_batch_size, self.N_std, 1, device=self.device) # what we used to do when initializing at each step the std spline at 0
+        # Start the std spline from the previous cache built in the same direction
+        B = x_t.shape[0]
+        prev_gamma_xs = getattr(self, "prev_gamma_xs", {}).get(fb)
+        if prev_gamma_xs is None:
+            std_s = torch.zeros(B, self.N_std, 1, device=self.device)
+        else:
+            start = index_batch * self.cache_batch_size
+            std_s = prev_gamma_xs[start:start + B].to(self.device)
+
         basedrift = BrownianBridgeDrift() if self.vi_loss == 'ours' else ZeroBaseDrift()
         # Create the variational approximation path
         gpath = gpath_lib.EndPointGaussianPath(t=control_point_times, xt=x_t, s=self.control_std_times, ys=std_s,
                                                sigma=self.sigma, t_final=self.T, basedrift=basedrift,
                                                device=self.device, grid_ys=self.grid_ys)
         gpath.train()
+
 
         # Optimize the spline
         loss_fn = gpath_lib.build_loss_fn(gpath=gpath, V=self.V, discrete_setting=self.discrete_cfg)
@@ -1121,7 +1330,7 @@ class TSBM_Spline(TSBM):
         # Compute the target and the prediction
         target = self.langevin.get_train_target_from_cond_sampler(x0, x1, z_t, t, fb, gpath, z_s, s, s_times,
                                                                   mask_s, z_cv_s, cv_s_times, coeff_cv_s,
-                                                                  self.cv_net[fb], ratio_iter,
+                                                                  self.get_cv_net(fb), ratio_iter,
                                                                   force_gsbm)
 
         if self.args.cost_name in DISC_STATE_COSTS and self.use_control_variate and vi_loss == 'ours':
@@ -1131,7 +1340,7 @@ class TSBM_Spline(TSBM):
             target_boundary = torch.zeros_like(target)
         target += target_boundary
 
-        pred = self.net[fb](z_t, t)
+        pred = self.score_forward(fb, z_t, t)
         if vi_loss == 'ours':
             # expand pred to B*S
             minus_ones = (-1,) * len(self.shape_x)
@@ -1202,7 +1411,7 @@ class TSBM_Spline(TSBM):
         t_ = t.detach().clone().unsqueeze(1).expand(-1, S, -1).reshape(b * S, 1)
 
         # compute the missing CV term
-        _, B_cv = self.cv_net[fb](t_, s_boundary)
+        _, B_cv = self.get_cv_net(fb)(t_, s_boundary, fb=fb)
         if fb == 'f':
             target_boundary = -B_cv * delta_t * (x1 - z_s_boundary)
         else:
@@ -1211,3 +1420,731 @@ class TSBM_Spline(TSBM):
         target_boundary *= mask_s
         assert target_boundary.shape == (b * S, *self.shape_x)
         return target_boundary
+
+    def train_bidirectional(self):
+        if self.shared_NN_score:
+            return self.train_bidirectional_shared_score()
+
+        def set_lr(fb, lr):
+            opt = self.optimizer[fb].optimizer if hasattr(self.optimizer[fb], "optimizer") else self.optimizer[fb]
+            for group in opt.param_groups:
+                group["lr"] = lr
+
+        def sample_times(fb):
+            if self.args.cost_name in DISC_STATE_COSTS:
+                return self.get_train_discrete_times(fb)
+            t, s = self.get_train_continuous_times(fb)
+            return t, s, None, None
+        
+        def set_cv_lr(lr):
+            if self.cv_optimizer is None:
+                return
+            for group in self.cv_optimizer.param_groups:
+                group["lr"] = lr
+
+        def set_module_grad(module, flag):
+            if module is None:
+                return
+            for p in module.parameters():
+                p.requires_grad_(flag)
+
+        self.global_step = 0
+
+        set_lr("f", self.pretrain_lr_f)
+        set_lr("b", self.pretrain_lr_b)
+        set_cv_lr(self.pretrain_cv_lr)
+
+        pretrain_num_iter = max(1, (self.len_ds * self.pretrain_epochs) // self.batch_size)
+        pretrain_refresh_every = max(1, (self.len_ds * self.pretrain_cache_refresh_stride) // self.batch_size)
+
+        cache_dl_f, cache_dl_b = None, None
+        bar = tqdm(range(1, pretrain_num_iter + 1))
+
+        for i in bar:
+            if i == 1 or (i - 1) % pretrain_refresh_every == 0:
+                torch.cuda.empty_cache()
+                cache_dl_f = self.build_cache_dataloader("f", 1, first_it=True)
+                cache_dl_b = self.build_cache_dataloader("b", 1, first_it=True)
+
+            self.net["f"].train()
+            self.net["b"].train()
+            if self.use_control_variate:
+                self.cv_net_shared.train()
+
+
+            batch_f = next(cache_dl_f)
+            batch_b = next(cache_dl_b)
+
+            sample_direction_f, _ = self.compute_prev_it("f", 1)
+            sample_direction_b, _ = self.compute_prev_it("b", 1)
+
+            t_f, s_f, cv_s_times_f, coeff_cv_s_f = sample_times("f")
+            t_b, s_b, cv_s_times_b, coeff_cv_s_b = sample_times("b")
+
+            loss_f, var_f = self.get_train_loss( batch_f, t_f, "f", sample_direction_f, True,
+                                                s=s_f, cv_s_times=cv_s_times_f, coeff_cv_s=coeff_cv_s_f,)
+            loss_b, var_b = self.get_train_loss(batch_b, t_b, "b", sample_direction_b, True,
+                                                s=s_b, cv_s_times=cv_s_times_b, coeff_cv_s=coeff_cv_s_b,)
+            loss = 0.5 * (loss_f + loss_b)
+
+            self.optimizer["f"].zero_grad(set_to_none=True)
+            self.optimizer["b"].zero_grad(set_to_none=True)
+            if self.use_control_variate:
+                self.cv_optimizer.zero_grad(set_to_none=True)
+            self.accelerator.backward(loss)
+
+            if self.grad_clipping:
+                grad_norm_f = self.accelerator.clip_grad_norm_(self.net["f"].parameters(), self.args.grad_clip)
+                grad_norm_b = self.accelerator.clip_grad_norm_(self.net["b"].parameters(), self.args.grad_clip)
+            else:
+                grad_norm_f = 0.0
+                grad_norm_b = 0.0
+
+            self.optimizer["f"].step()
+            self.optimizer["b"].step()
+            if self.use_control_variate:
+                self.cv_optimizer.step()
+
+            self.global_step += 1
+
+            if self.global_step == 1 or self.global_step % self.stride_log == 0 or i == pretrain_num_iter:
+                self.logger.log_metrics(
+                    {
+                        "bidir_phase": "pretrain",
+                        "bidir_active_fb": "both",
+                        "bidir_loss": float(loss.detach().cpu()),
+                        "bidir_loss_f": float(loss_f.detach().cpu()),
+                        "bidir_loss_b": float(loss_b.detach().cpu()),
+                        "bidir_loss_var_f": float(var_f.detach().cpu()),
+                        "bidir_loss_var_b": float(var_b.detach().cpu()),
+                        "bidir_grad_norm_f": float(grad_norm_f.detach().cpu()) if torch.is_tensor(grad_norm_f) else float(grad_norm_f),
+                        "bidir_grad_norm_b": float(grad_norm_b.detach().cpu()) if torch.is_tensor(grad_norm_b) else float(grad_norm_b),
+                    },
+                    step=self.global_step,
+                )
+
+            if self.global_step % self.stride == 0:
+                for fb in ["f", "b"]:
+                    self.save_step(self.global_step, 1, fb)
+
+            bar.set_description("bidir_pretrain")
+            bar.set_postfix(loss=float(loss.detach().cpu()))
+
+        for fb in ["f", "b"]:
+            self.save_ckpt(self.global_step, 1, fb)
+            self.plot_and_test_step(self.global_step, 1, fb)
+
+        set_lr("f", self.finetune_lr_f)
+        set_lr("b", self.finetune_lr_b)
+        set_cv_lr(self.finetune_cv_lr)
+
+        total_finetune_iters = max(1, (self.len_ds * self.finetune_epochs) // self.batch_size)
+        block_iters = max(1, (self.len_ds * self.finetune_change_epochs) // self.batch_size)
+        num_blocks = math.ceil(total_finetune_iters / block_iters)
+
+        for block_id in range(num_blocks):
+            if self.finetune_start_direction == "f":
+                active_fb = "f" if block_id % 2 == 0 else "b"
+            else:
+                active_fb = "b" if block_id % 2 == 0 else "f"
+
+            teacher_fb = "b" if active_fb == "f" else "f"
+            remaining = total_finetune_iters - block_id * block_iters
+            current_block_iters = min(block_iters, remaining)
+            refresh_every = max(1, (self.len_ds * self.finetune_cache_refresh_stride) // self.batch_size)
+
+            active_cache_dl = None
+            teacher_cache_dl = None
+            update_cv_in_finetune = self.use_control_variate and self.finetune_cv_lr > 0.0
+            bar = tqdm(range(1, current_block_iters + 1))
+
+            for i in bar:
+                if i == 1 or (i - 1) % refresh_every == 0:
+                    torch.cuda.empty_cache()
+                    active_cache_dl = self.build_cache_dataloader(
+                        active_fb, 2, first_it=False, use_bidir=True
+                    )
+                    if update_cv_in_finetune:
+                        teacher_cache_dl = self.build_cache_dataloader(
+                            teacher_fb, 2, first_it=False, use_bidir=True
+                        )
+
+                # 1. score update: active net only
+                set_module_grad(self.net[active_fb], True)
+                set_module_grad(self.net[teacher_fb], False)
+                if self.use_control_variate:
+                    set_module_grad(self.cv_net_shared, False)
+
+                self.net[active_fb].train()
+                self.net[teacher_fb].eval()
+                if self.use_control_variate:
+                    self.cv_net_shared.eval()
+
+                batch_active = next(active_cache_dl)
+                sample_direction_active, _ = self.compute_prev_it(active_fb, 2)
+                t_active, s_active, cv_s_times_active, coeff_cv_s_active = sample_times(active_fb)
+
+                loss_active, loss_var = self.get_train_loss(
+                    batch_active, t_active, active_fb, sample_direction_active, False,
+                    s=s_active, cv_s_times=cv_s_times_active, coeff_cv_s=coeff_cv_s_active,
+                )
+
+                self.optimizer[teacher_fb].zero_grad(set_to_none=True)
+                self.optimizer[active_fb].zero_grad(set_to_none=True)
+                self.accelerator.backward(loss_active)
+
+                if self.grad_clipping:
+                    grad_norm = self.accelerator.clip_grad_norm_(
+                        self.net[active_fb].parameters(), self.args.grad_clip
+                    )
+                else:
+                    grad_norm = 0.0
+
+                self.optimizer[active_fb].step()
+
+                loss_cv = None
+
+                # 2. CV update: balanced active/teacher loss, score nets frozen
+                if update_cv_in_finetune:
+                    set_module_grad(self.net[active_fb], False)
+                    set_module_grad(self.net[teacher_fb], False)
+                    set_module_grad(self.cv_net_shared, True)
+
+                    self.net[active_fb].eval()
+                    self.net[teacher_fb].eval()
+                    self.cv_net_shared.train()
+
+                    batch_teacher = next(teacher_cache_dl)
+                    sample_direction_teacher, _ = self.compute_prev_it(teacher_fb, 2)
+
+                    t_active_cv, s_active_cv, cv_s_times_active_cv, coeff_cv_s_active_cv = sample_times(active_fb)
+                    t_teacher, s_teacher, cv_s_times_teacher, coeff_cv_s_teacher = sample_times(teacher_fb)
+
+                    loss_active_view, _ = self.get_train_loss(
+                        batch_active, t_active_cv, active_fb, sample_direction_active, False,
+                        s=s_active_cv, cv_s_times=cv_s_times_active_cv, coeff_cv_s=coeff_cv_s_active_cv,
+                    )
+                    loss_teacher_view, _ = self.get_train_loss(
+                        batch_teacher, t_teacher, teacher_fb, sample_direction_teacher, False,
+                        s=s_teacher, cv_s_times=cv_s_times_teacher, coeff_cv_s=coeff_cv_s_teacher,
+                    )
+
+                    loss_cv = 0.5 * (loss_active_view + loss_teacher_view)
+
+                    self.cv_optimizer.zero_grad(set_to_none=True)
+                    self.accelerator.backward(loss_cv)
+                    self.cv_optimizer.step()
+
+                set_module_grad(self.net["f"], True)
+                set_module_grad(self.net["b"], True)
+                if self.use_control_variate:
+                    set_module_grad(self.cv_net_shared, True)
+
+                self.global_step += 1
+
+
+                if self.global_step == 1 or self.global_step % self.stride_log == 0 or i == current_block_iters:
+                    self.logger.log_metrics(
+                        {
+                            "bidir_phase": "finetune",
+                            "bidir_active_fb": active_fb,
+                            "bidir_loss": float(loss.detach().cpu()),
+                            "bidir_loss_cv": float(loss_cv.detach().cpu()) if loss_cv is not None else float("nan"),
+                            "bidir_loss_f": float(loss.detach().cpu()) if active_fb == "f" else float("nan"),
+                            "bidir_loss_b": float(loss.detach().cpu()) if active_fb == "b" else float("nan"),
+                            "bidir_loss_var_f": float(loss_var.detach().cpu()) if active_fb == "f" else float("nan"),
+                            "bidir_loss_var_b": float(loss_var.detach().cpu()) if active_fb == "b" else float("nan"),
+                            "bidir_grad_norm_f": float(grad_norm.detach().cpu()) if (active_fb == "f" and torch.is_tensor(grad_norm)) else (float(grad_norm) if active_fb == "f" else float("nan")),
+                            "bidir_grad_norm_b": float(grad_norm.detach().cpu()) if (active_fb == "b" and torch.is_tensor(grad_norm)) else (float(grad_norm) if active_fb == "b" else float("nan")),
+                        },
+                        step=self.global_step,
+                    )
+
+                if self.global_step % self.stride == 0:
+                    for fb in ["f", "b"]:
+                        self.save_step(self.global_step, 2, fb)
+
+                bar.set_description(f"bidir_finetune:{active_fb}")
+                bar.set_postfix(loss=float(loss_active.detach().cpu()))
+
+
+        for fb in ["f", "b"]:
+            self.save_ckpt(self.global_step, 2, fb)
+            self.plot_and_test_step(self.global_step, 2, fb)
+
+        self.net["f"] = self.accelerator.unwrap_model(self.net["f"])
+        self.net["b"] = self.accelerator.unwrap_model(self.net["b"])
+        if self.use_control_variate:
+            self.cv_net_shared = self.accelerator.unwrap_model(self.cv_net_shared)
+        self.clear()
+
+    def train(self):
+        if not self.use_bidir:
+            return super().train()
+        return self.train_bidirectional()
+
+    def train_bidirectional_shared_score(self):
+        """
+        For f and b learnt together during finetuning
+        """
+        def set_score_lr(lr):
+            opt = self.optimizer["f"].optimizer if hasattr(self.optimizer["f"], "optimizer") else self.optimizer["f"]
+            for group in opt.param_groups:
+                group["lr"] = lr
+
+        def set_cv_lr(lr):
+            if self.cv_optimizer is None:
+                return
+            for group in self.cv_optimizer.param_groups:
+                group["lr"] = lr
+
+        def set_module_grad(module, flag):
+            if module is None:
+                return
+            for p in module.parameters():
+                p.requires_grad_(flag)
+
+        def sample_times(fb):
+            if self.args.cost_name in DISC_STATE_COSTS:
+                return self.get_train_discrete_times(fb)
+            t, s = self.get_train_continuous_times(fb)
+            return t, s, None, None
+
+        def compute_balanced_loss(batch_f, batch_b, n, first_it):
+            sample_direction_f, _ = self.compute_prev_it("f", n)
+            sample_direction_b, _ = self.compute_prev_it("b", n)
+
+            t_f, s_f, cv_s_times_f, coeff_cv_s_f = sample_times("f")
+            t_b, s_b, cv_s_times_b, coeff_cv_s_b = sample_times("b")
+
+            loss_f, var_f = self.get_train_loss(
+                batch_f, t_f, "f", sample_direction_f, first_it,
+                s=s_f, cv_s_times=cv_s_times_f, coeff_cv_s=coeff_cv_s_f,
+            )
+            loss_b, var_b = self.get_train_loss(
+                batch_b, t_b, "b", sample_direction_b, first_it,
+                s=s_b, cv_s_times=cv_s_times_b, coeff_cv_s=coeff_cv_s_b,
+            )
+
+            loss = 0.5 * (loss_f + loss_b)
+            return loss, loss_f, loss_b, var_f, var_b
+
+        self.global_step = 0
+
+        # ------------------------------------------------------------------
+        # 1) Pretrain: joint update on both directions, linear cache init
+        # ------------------------------------------------------------------
+        set_score_lr(self.pretrain_lr)
+        set_cv_lr(self.pretrain_cv_lr)
+
+        pretrain_num_iter = max(1, (self.len_ds * self.pretrain_epochs) // self.batch_size)
+        pretrain_refresh_every = max(1, (self.len_ds * self.pretrain_cache_refresh_stride) // self.batch_size)
+
+        cache_dl_f, cache_dl_b = None, None
+        bar = tqdm(range(1, pretrain_num_iter + 1))
+
+        for i in bar:
+            if i == 1 or (i - 1) % pretrain_refresh_every == 0:
+                torch.cuda.empty_cache()
+                cache_dl_f = self.build_cache_dataloader("f", 1, first_it=True, use_bidir=False)
+                cache_dl_b = self.build_cache_dataloader("b", 1, first_it=True, use_bidir=False)
+
+            self.net["f"].train()
+            if self.use_control_variate:
+                set_module_grad(self.cv_net_shared, True)
+                self.cv_net_shared.train()
+
+            batch_f = next(cache_dl_f)
+            batch_b = next(cache_dl_b)
+
+            loss, loss_f, loss_b, var_f, var_b = compute_balanced_loss(
+                batch_f, batch_b, n=1, first_it=True
+            )
+
+            self.optimizer["f"].zero_grad(set_to_none=True)
+            if self.use_control_variate:
+                self.cv_optimizer.zero_grad(set_to_none=True)
+
+            self.accelerator.backward(loss)
+
+            if self.grad_clipping:
+                grad_norm = self.accelerator.clip_grad_norm_(self.net["f"].parameters(), self.args.grad_clip)
+            else:
+                grad_norm = 0.0
+
+            self.optimizer["f"].step()
+            if self.use_control_variate:
+                self.cv_optimizer.step()
+
+            self.global_step += 1
+
+            if self.global_step == 1 or self.global_step % self.stride_log == 0 or i == pretrain_num_iter:
+                self.logger.log_metrics(
+                    {
+                        "bidir_phase": "pretrain_shared",
+                        "bidir_active_fb": "both",
+                        "bidir_loss": float(loss.detach().cpu()),
+                        "bidir_loss_f": float(loss_f.detach().cpu()),
+                        "bidir_loss_b": float(loss_b.detach().cpu()),
+                        "bidir_loss_var_f": float(var_f.detach().cpu()),
+                        "bidir_loss_var_b": float(var_b.detach().cpu()),
+                        "bidir_grad_norm_f": float(grad_norm.detach().cpu()) if torch.is_tensor(grad_norm) else float(grad_norm),
+                        "bidir_grad_norm_b": float(grad_norm.detach().cpu()) if torch.is_tensor(grad_norm) else float(grad_norm),
+                    },
+                    step=self.global_step,
+                )
+
+            if self.global_step % self.stride == 0:
+                for fb in ["f", "b"]:
+                    self.save_step(self.global_step, 1, fb)
+
+            bar.set_description("bidir_shared_pretrain")
+            bar.set_postfix(loss=float(loss.detach().cpu()))
+
+        for fb in ["f", "b"]:
+            self.save_ckpt(self.global_step, 1, fb)
+            self.plot_and_test_step(self.global_step, 1, fb)
+
+        # ------------------------------------------------------------------
+        # 2) Finetune: shared score on both directions, bidir cache update
+        # ------------------------------------------------------------------
+        set_score_lr(self.finetune_lr)
+        set_cv_lr(self.finetune_cv_lr)
+
+        finetune_num_iter = max(1, (self.len_ds * self.finetune_epochs) // self.batch_size)
+        finetune_refresh_every = max(1, (self.len_ds * self.finetune_cache_refresh_stride) // self.batch_size)
+        update_cv_in_finetune = self.use_control_variate and self.finetune_cv_lr > 0.0
+
+        cache_dl_f, cache_dl_b = None, None
+        bar = tqdm(range(1, finetune_num_iter + 1))
+
+        for i in bar:
+            if i == 1 or (i - 1) % finetune_refresh_every == 0:
+                torch.cuda.empty_cache()
+                cache_dl_f = self.build_cache_dataloader("f", 2, first_it=False, use_bidir=True)
+                cache_dl_b = self.build_cache_dataloader("b", 2, first_it=False, use_bidir=True)
+
+            batch_f = next(cache_dl_f)
+            batch_b = next(cache_dl_b)
+
+            # score update, CV frozen
+            set_module_grad(self.net["f"], True)
+            if self.use_control_variate:
+                set_module_grad(self.cv_net_shared, False)
+                self.cv_net_shared.eval()
+            self.net["f"].train()
+
+            self.optimizer["f"].zero_grad(set_to_none=True)
+            if self.use_control_variate:
+                self.cv_optimizer.zero_grad(set_to_none=True)
+
+            loss, loss_f, loss_b, var_f, var_b = compute_balanced_loss(
+                batch_f, batch_b, n=2, first_it=False
+            )
+
+            self.accelerator.backward(loss)
+
+            if self.grad_clipping:
+                grad_norm = self.accelerator.clip_grad_norm_(self.net["f"].parameters(), self.args.grad_clip)
+            else:
+                grad_norm = 0.0
+
+            self.optimizer["f"].step()
+
+            loss_cv = None
+
+            # optional CV-only update, score frozen
+            if update_cv_in_finetune:
+                set_module_grad(self.net["f"], False)
+                set_module_grad(self.cv_net_shared, True)
+                self.net["f"].eval()
+                self.cv_net_shared.train()
+
+                self.optimizer["f"].zero_grad(set_to_none=True)
+                self.cv_optimizer.zero_grad(set_to_none=True)
+
+                loss_cv, _, _, _, _ = compute_balanced_loss(
+                    batch_f, batch_b, n=2, first_it=False
+                )
+
+                self.accelerator.backward(loss_cv)
+                self.cv_optimizer.step()
+
+                set_module_grad(self.net["f"], True)
+
+            self.global_step += 1
+
+            if self.global_step == 1 or self.global_step % self.stride_log == 0 or i == finetune_num_iter:
+                self.logger.log_metrics(
+                    {
+                        "bidir_phase": "finetune_shared",
+                        "bidir_active_fb": "both",
+                        "bidir_loss": float(loss.detach().cpu()),
+                        "bidir_loss_cv": float(loss_cv.detach().cpu()) if loss_cv is not None else float("nan"),
+                        "bidir_loss_f": float(loss_f.detach().cpu()),
+                        "bidir_loss_b": float(loss_b.detach().cpu()),
+                        "bidir_loss_var_f": float(var_f.detach().cpu()),
+                        "bidir_loss_var_b": float(var_b.detach().cpu()),
+                        "bidir_grad_norm_f": float(grad_norm.detach().cpu()) if torch.is_tensor(grad_norm) else float(grad_norm),
+                        "bidir_grad_norm_b": float(grad_norm.detach().cpu()) if torch.is_tensor(grad_norm) else float(grad_norm),
+                    },
+                    step=self.global_step,
+                )
+
+            if self.global_step % self.stride == 0:
+                for fb in ["f", "b"]:
+                    self.save_step(self.global_step, 2, fb)
+
+            bar.set_description("bidir_shared_finetune")
+            bar.set_postfix(loss=float(loss.detach().cpu()))
+
+        for fb in ["f", "b"]:
+            self.save_ckpt(self.global_step, 2, fb)
+            self.plot_and_test_step(self.global_step, 2, fb)
+
+        shared_net = self.accelerator.unwrap_model(self.net["f"])
+        self.net = {"f": shared_net, "b": shared_net}
+
+        if self.use_control_variate:
+            self.cv_net_shared = self.accelerator.unwrap_model(self.cv_net_shared)
+
+        self.clear()
+
+    def train_bidirectional_shared_score_alternate(self):
+        def set_score_lr(lr):
+            opt = self.optimizer["f"].optimizer if hasattr(self.optimizer["f"], "optimizer") else self.optimizer["f"]
+            for group in opt.param_groups:
+                group["lr"] = lr
+
+        def set_cv_lr(lr):
+            if self.cv_optimizer is None:
+                return
+            for group in self.cv_optimizer.param_groups:
+                group["lr"] = lr
+
+        def set_module_grad(module, flag):
+            if module is None:
+                return
+            for p in module.parameters():
+                p.requires_grad_(flag)
+
+        def sample_times(fb):
+            if self.args.cost_name in DISC_STATE_COSTS:
+                return self.get_train_discrete_times(fb)
+            t, s = self.get_train_continuous_times(fb)
+            return t, s, None, None
+
+        def compute_directional_loss(batch, fb, n, first_it):
+            sample_direction, _ = self.compute_prev_it(fb, n)
+            t, s, cv_s_times, coeff_cv_s = sample_times(fb)
+            loss, loss_var = self.get_train_loss(
+                batch, t, fb, sample_direction, first_it,
+                s=s, cv_s_times=cv_s_times, coeff_cv_s=coeff_cv_s,
+            )
+            return loss, loss_var
+
+        def compute_balanced_loss(batch_f, batch_b, n, first_it):
+            loss_f, var_f = compute_directional_loss(batch_f, "f", n, first_it)
+            loss_b, var_b = compute_directional_loss(batch_b, "b", n, first_it)
+            loss = 0.5 * (loss_f + loss_b)
+            return loss, loss_f, loss_b, var_f, var_b
+
+        self.global_step = 0
+
+        # ------------------------------------------------------------------
+        # 1) Pretrain: joint update on both directions
+        # ------------------------------------------------------------------
+        set_score_lr(self.pretrain_lr)
+        set_cv_lr(self.pretrain_cv_lr)
+
+        pretrain_num_iter = max(1, (self.len_ds * self.pretrain_epochs) // self.batch_size)
+        pretrain_refresh_every = max(1, (self.len_ds * self.pretrain_cache_refresh_stride) // self.batch_size)
+
+        cache_dl_f, cache_dl_b = None, None
+        bar = tqdm(range(1, pretrain_num_iter + 1))
+
+        for i in bar:
+            if i == 1 or (i - 1) % pretrain_refresh_every == 0:
+                torch.cuda.empty_cache()
+                cache_dl_f = self.build_cache_dataloader("f", 1, first_it=True, use_bidir=False)
+                cache_dl_b = self.build_cache_dataloader("b", 1, first_it=True, use_bidir=False)
+
+            self.net["f"].train()
+            if self.use_control_variate:
+                set_module_grad(self.cv_net_shared, True)
+                self.cv_net_shared.train()
+
+            batch_f = next(cache_dl_f)
+            batch_b = next(cache_dl_b)
+
+            loss, loss_f, loss_b, var_f, var_b = compute_balanced_loss(
+                batch_f, batch_b, n=1, first_it=True
+            )
+
+            self.optimizer["f"].zero_grad(set_to_none=True)
+            if self.use_control_variate:
+                self.cv_optimizer.zero_grad(set_to_none=True)
+
+            self.accelerator.backward(loss)
+
+            if self.grad_clipping:
+                grad_norm = self.accelerator.clip_grad_norm_(self.net["f"].parameters(), self.args.grad_clip)
+            else:
+                grad_norm = 0.0
+
+            self.optimizer["f"].step()
+            if self.use_control_variate:
+                self.cv_optimizer.step()
+
+            self.global_step += 1
+
+            if self.global_step == 1 or self.global_step % self.stride_log == 0 or i == pretrain_num_iter:
+                self.logger.log_metrics(
+                    {
+                        "bidir_phase": "pretrain_shared",
+                        "bidir_active_fb": "both",
+                        "bidir_loss": float(loss.detach().cpu()),
+                        "bidir_loss_f": float(loss_f.detach().cpu()),
+                        "bidir_loss_b": float(loss_b.detach().cpu()),
+                        "bidir_loss_var_f": float(var_f.detach().cpu()),
+                        "bidir_loss_var_b": float(var_b.detach().cpu()),
+                        "bidir_grad_norm_f": float(grad_norm.detach().cpu()) if torch.is_tensor(grad_norm) else float(grad_norm),
+                        "bidir_grad_norm_b": float(grad_norm.detach().cpu()) if torch.is_tensor(grad_norm) else float(grad_norm),
+                    },
+                    step=self.global_step,
+                )
+
+            if self.global_step % self.stride == 0:
+                for fb in ["f", "b"]:
+                    self.save_step(self.global_step, 1, fb)
+
+            bar.set_description("bidir_shared_pretrain")
+            bar.set_postfix(loss=float(loss.detach().cpu()))
+
+        for fb in ["f", "b"]:
+            self.save_ckpt(self.global_step, 1, fb)
+            self.plot_and_test_step(self.global_step, 1, fb)
+
+        # ------------------------------------------------------------------
+        # 2) Finetune: alternate f/b score updates on the shared network
+        # ------------------------------------------------------------------
+        set_score_lr(self.finetune_lr)
+        set_cv_lr(self.finetune_cv_lr)
+
+        total_finetune_iters = max(1, (self.len_ds * self.finetune_epochs) // self.batch_size)
+        block_iters = max(1, (self.len_ds * self.finetune_change_epochs) // self.batch_size)
+        num_blocks = math.ceil(total_finetune_iters / block_iters)
+        refresh_every = max(1, (self.len_ds * self.finetune_cache_refresh_stride) // self.batch_size)
+        update_cv_in_finetune = self.use_control_variate and self.finetune_cv_lr > 0.0
+
+        for block_id in range(num_blocks):
+            if self.finetune_start_direction == "f":
+                active_fb = "f" if block_id % 2 == 0 else "b"
+            else:
+                active_fb = "b" if block_id % 2 == 0 else "f"
+            other_fb = "b" if active_fb == "f" else "f"
+
+            remaining = total_finetune_iters - block_id * block_iters
+            current_block_iters = min(block_iters, remaining)
+
+            active_cache_dl = None
+            other_cache_dl = None
+            bar = tqdm(range(1, current_block_iters + 1))
+
+            for i in bar:
+                if i == 1 or (i - 1) % refresh_every == 0:
+                    torch.cuda.empty_cache()
+                    active_cache_dl = self.build_cache_dataloader(active_fb, 2, first_it=False, use_bidir=True)
+                    if update_cv_in_finetune:
+                        other_cache_dl = self.build_cache_dataloader(other_fb, 2, first_it=False, use_bidir=True)
+
+                batch_active = next(active_cache_dl)
+
+                # score update on one direction only
+                set_module_grad(self.net["f"], True)
+                if self.use_control_variate:
+                    set_module_grad(self.cv_net_shared, False)
+                    self.cv_net_shared.eval()
+                self.net["f"].train()
+
+                self.optimizer["f"].zero_grad(set_to_none=True)
+                if self.use_control_variate:
+                    self.cv_optimizer.zero_grad(set_to_none=True)
+
+                loss_active, loss_var = compute_directional_loss(
+                    batch_active, active_fb, n=2, first_it=False
+                )
+
+                self.accelerator.backward(loss_active)
+
+                if self.grad_clipping:
+                    grad_norm = self.accelerator.clip_grad_norm_(self.net["f"].parameters(), self.args.grad_clip)
+                else:
+                    grad_norm = 0.0
+
+                self.optimizer["f"].step()
+
+                loss_cv = None
+
+                # optional shared CV update on both directions
+                if update_cv_in_finetune:
+                    batch_other = next(other_cache_dl)
+
+                    set_module_grad(self.net["f"], False)
+                    set_module_grad(self.cv_net_shared, True)
+                    self.net["f"].eval()
+                    self.cv_net_shared.train()
+
+                    self.optimizer["f"].zero_grad(set_to_none=True)
+                    self.cv_optimizer.zero_grad(set_to_none=True)
+
+                    loss_cv_active, _ = compute_directional_loss(
+                        batch_active, active_fb, n=2, first_it=False
+                    )
+                    loss_cv_other, _ = compute_directional_loss(
+                        batch_other, other_fb, n=2, first_it=False
+                    )
+                    loss_cv = 0.5 * (loss_cv_active + loss_cv_other)
+
+                    self.accelerator.backward(loss_cv)
+                    self.cv_optimizer.step()
+
+                    set_module_grad(self.net["f"], True)
+
+                self.global_step += 1
+
+                if self.global_step == 1 or self.global_step % self.stride_log == 0 or i == current_block_iters:
+                    self.logger.log_metrics(
+                        {
+                            "bidir_phase": "finetune_shared_alt",
+                            "bidir_active_fb": active_fb,
+                            "bidir_loss": float(loss_active.detach().cpu()),
+                            "bidir_loss_cv": float(loss_cv.detach().cpu()) if loss_cv is not None else float("nan"),
+                            "bidir_loss_f": float(loss_active.detach().cpu()) if active_fb == "f" else float("nan"),
+                            "bidir_loss_b": float(loss_active.detach().cpu()) if active_fb == "b" else float("nan"),
+                            "bidir_loss_var_f": float(loss_var.detach().cpu()) if active_fb == "f" else float("nan"),
+                            "bidir_loss_var_b": float(loss_var.detach().cpu()) if active_fb == "b" else float("nan"),
+                            "bidir_grad_norm_f": float(grad_norm.detach().cpu()) if (active_fb == "f" and torch.is_tensor(grad_norm)) else (float(grad_norm) if active_fb == "f" else float("nan")),
+                            "bidir_grad_norm_b": float(grad_norm.detach().cpu()) if (active_fb == "b" and torch.is_tensor(grad_norm)) else (float(grad_norm) if active_fb == "b" else float("nan")),
+                        },
+                        step=self.global_step,
+                    )
+
+                if self.global_step % self.stride == 0:
+                    for fb in ["f", "b"]:
+                        self.save_step(self.global_step, 2, fb)
+
+                bar.set_description(f"bidir_shared_finetune:{active_fb}")
+                bar.set_postfix(loss=float(loss_active.detach().cpu()))
+
+        for fb in ["f", "b"]:
+            self.save_ckpt(self.global_step, 2, fb)
+            self.plot_and_test_step(self.global_step, 2, fb)
+
+        shared_net = self.accelerator.unwrap_model(self.net["f"])
+        self.net = {"f": shared_net, "b": shared_net}
+
+        if self.use_control_variate:
+            self.cv_net_shared = self.accelerator.unwrap_model(self.cv_net_shared)
+
+        self.clear()

@@ -146,3 +146,7 @@ sylabs-token
 trash.py
 
 .DS_Store
+
+# datasets
+.npy
+.npz

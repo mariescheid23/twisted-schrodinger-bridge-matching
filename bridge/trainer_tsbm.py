@@ -121,9 +121,9 @@ class TSBM:
         # get bidir
         self.bidir_cfg = _cfg_get(args, "bidir", None)
         self.use_bidir = self.bidir_cfg is not None
-        self.shared_NN_score=bool(_cfg_get(args, "shared_NN_score", False))
-        if self.shared_NN_score:
-            assert self.use_bidir, "shared_NN_score is only supported with bidir training"
+        self.shared_fb_embedding=bool(_cfg_get(args, "shared_fb_embedding", False))
+        if self.shared_fb_embedding:
+            assert self.use_bidir, "shared_fb_embedding is only supported with bidir training"
 
         # get models
         self.build_models()
@@ -160,7 +160,7 @@ class TSBM:
         return self.cv_net[fb]
 
     def score_forward(self, fb, x,t):
-        if self.shared_NN_score:
+        if self.shared_fb_embedding:
             return(self.net[fb](x,t,fb=fb))
         return(self.net[fb](x,t))
 
@@ -272,7 +272,7 @@ class TSBM:
             print(f"Starting training from scratch.")
 
     def build_models(self):
-        if self.use_bidir and self.shared_NN_score:
+        if self.use_bidir and self.shared_fb_embedding:
             self.net_shared=None
             self.cv_net_shared=None
 
@@ -382,7 +382,7 @@ class TSBM:
             self.cv_net = torch.nn.ModuleDict({"f": cv_net_f, "b": cv_net_b})
 
     def build_optimizers(self):
-        if self.use_bidir and self.shared_NN_score:
+        if self.use_bidir and self.shared_fb_embedding:
             optimizer_shared = get_optimizer(self.net_shared, None, self.args)
             if self.use_control_variate:
                 self.cv_optimizer = torch.optim.Adam(
@@ -481,7 +481,7 @@ class TSBM:
 
     def get_sample_net(self, fb):
         sample_net = self.net[fb]
-        if self.shared_NN_score:
+        if self.shared_fb_embedding:
             sample_net=DirectionalScoreWrapper(sample_net, fb)
         sample_net = sample_net.to(self.device)
         sample_net.eval()
@@ -1422,7 +1422,7 @@ class TSBM_Spline(TSBM):
         return target_boundary
 
     def train_bidirectional(self):
-        if self.shared_NN_score:
+        if self.shared_fb_embedding:
             return self.train_bidirectional_shared_score()
 
         def set_lr(fb, lr):

@@ -17,7 +17,7 @@ dataset:
 
 # cost
 quad_cost:
-  attr: 1.                                     # attraction cost
+  attr: 0. # 1.                                     # attraction cost
   ent: 0.                                      # entropy cost
   cgst: 0.                                     # congestion cost
   compute_ground_truth: False                  # True only in the Gaussian SB setting

@@ -27,7 +27,8 @@ def get_plotter(runner, args):
         else:
             return SparseTimeStateCostPlotter(runner, args)
     elif state_cost_tag == KL_div:
-        return KLStateCostPlotter(runner, args)
+        return SparseTimeStateCostPlotter(runner, args)
+
 
 
 
@@ -105,7 +106,7 @@ def get_model(args, fb):
     model_tag = getattr(args, MODEL)
 
     if model_tag == BASIC_MLP:
-        shared_score = bool(getattr(args, "shared_NN_score", False))
+        shared_score = bool(getattr(args, "shared_fb_embedding", False))
         net = ScoreNetwork(
             data_dim=args.dim,
             hidden_dim=args.model.hidden_dim,
@@ -113,7 +114,7 @@ def get_model(args, fb):
             time_embed_dim=args.model.time_embed_dim,
             activate_final=args.model.activate_final,
             t_final=args.T,
-            shared_NN_score=shared_score,
+            shared_fb_embedding=shared_score,
         )
 
 

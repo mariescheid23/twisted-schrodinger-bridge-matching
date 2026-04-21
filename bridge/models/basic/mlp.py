@@ -5,98 +5,84 @@ from .time_embedding import get_timestep_embedding
 from bridge.models.utils import init_bias_uniform_zeros, kaiming_uniform_zeros_
 from ...spline.interp1d import *
 
-def _fb_to_idx(fb):
-    if fb=='f':
-        return 0
-    if fb == "b":
-        return 1
 
 class ScoreNetwork(torch.nn.Module):
-    """Same Score Network as in GSBM.
+    """Same Score Network as in GSBM."""
 
-    If shared_NN_score=True:
-    - net_x and net_t are shared
-    - a shared trunk processes the combined representation
-    - two small direction-specific heads produce the final score
-    """
+    def __init__(self, data_dim, hidden_dim=128, num_hidden_layers=2, time_embed_dim=128, step_scale=1000,
+                 activate_final=False, activation_fn=torch.nn.functional.silu, t_final=1.0,
+                 shared_fb_embedding=False, init_shared_heads_same=False, shared_head_num_hidden_layers=0):
+        """Constructor fot ScoreNetwork with Fourier time embedding.
 
-    def __init__(
-        self,
-        data_dim,
-        hidden_dim=128,
-        num_hidden_layers=2,
-        time_embed_dim=128,
-        step_scale=1000,
-        activate_final=False,
-        activation_fn=torch.nn.functional.silu,
-        t_final=1.0,
-        shared_NN_score=False,
-    ):
+        Args:
+            * data_dim (int): Input data dimension
+            * hidden_dim (int): Width of MLP layers (default is 128)
+            * num_hidden_layers (int): Number of hidden MLP layers (default is 2)
+            * time_embed_dim (int): Fourier time embedding dimension (default is 128)
+            * step_scale (int) : Scaling factor to apply to time inputs (default is 1000)
+            * activate_final (boolean) : Whether to apply a final activation step (default is False)
+            * activation_fn (constructor): Activation function (default is torch.nn.functional.silu)
+            * t_final (float) : Time horizon in SB setting (default is 1.)
+        """
         super().__init__()
+
         self.T = t_final
         self.step_scale = step_scale
         self.time_embed_dim = time_embed_dim
-        self.shared_NN_score = shared_NN_score
+        self.shared_fb_embedding = shared_fb_embedding
+        self.activate_final = activate_final
+        self.activation_fn = activation_fn
 
-        self.net_t = MLP(
-            input_dim=time_embed_dim,
-            output_dim=hidden_dim,
-            hidden_dim=hidden_dim,
-            num_hidden_layers=max(num_hidden_layers - 1, 0),
-            activate_final=activate_final,
-            activation_fn=activation_fn,
-        )
-        self.net_x = MLP(
-            input_dim=data_dim,
-            output_dim=hidden_dim,
-            hidden_dim=hidden_dim,
-            num_hidden_layers=num_hidden_layers,
-            activate_final=activate_final,
-            activation_fn=activation_fn,
-        )
+        self.net_t = MLP(input_dim=time_embed_dim, output_dim=hidden_dim, hidden_dim=hidden_dim,
+                         num_hidden_layers= 1,
+                         activate_final=activate_final, activation_fn=activation_fn)
 
-        if self.shared_NN_score:
-            # Shared post-fusion trunk.
-            self.net_shared = MLP(
-                input_dim=hidden_dim,
-                output_dim=hidden_dim,
-                hidden_dim=hidden_dim,
-                num_hidden_layers=max(num_hidden_layers - 1, 0),
-                activate_final=activate_final,
-                activation_fn=activation_fn,
-            )
+        self.net_x = MLP(input_dim=data_dim, output_dim=hidden_dim, hidden_dim=hidden_dim,
+                         num_hidden_layers=0,
+                         activate_final=activate_final, activation_fn=activation_fn)
 
-            # Tiny direction-specific heads.
-            self.net_out = torch.nn.ModuleDict(
-                {
-                    "f": MLP(
-                        input_dim=hidden_dim,
-                        output_dim=data_dim,
-                        hidden_dim=hidden_dim,
-                        num_hidden_layers=0,
-                        activate_final=False,
-                        activation_fn=activation_fn,
-                    ),
-                    "b": MLP(
-                        input_dim=hidden_dim,
-                        output_dim=data_dim,
-                        hidden_dim=hidden_dim,
-                        num_hidden_layers=0,
-                        activate_final=False,
-                        activation_fn=activation_fn,
-                    ),
-                }
-            )
+        def make_net_out():
+            return torch.nn.ModuleDict({
+                "layers": torch.nn.ModuleList([
+                    torch.nn.Linear(hidden_dim, hidden_dim)
+                    for _ in range(num_hidden_layers)
+                ]),
+                "layers_post_time_skip": torch.nn.ModuleList([
+                    torch.nn.Linear(hidden_dim, hidden_dim)
+                    for _ in range(num_hidden_layers)
+                ]),
+                "out_layer": torch.nn.Linear(hidden_dim, data_dim),
+            })
+
+        if self.shared_fb_embedding:
+            self.net_out = torch.nn.ModuleDict({
+                "f": make_net_out(),
+                "b": make_net_out(),
+            })
+
         else:
-            self.net_shared = None
-            self.net_out = MLP(
-                input_dim=hidden_dim,
-                output_dim=data_dim,
-                hidden_dim=hidden_dim,
-                num_hidden_layers=max(num_hidden_layers - 1, 0),
-                activate_final=activate_final,
-                activation_fn=activation_fn,
-            )
+            self.net_out = make_net_out()
+
+    def apply_net_out(self, net_out, inputs, t_out):
+        """
+        This function takes one head with net_out and applies it to our current hidden state
+        """
+        h = inputs # our current hidden state
+
+        for layer, layer_post_time_skip in zip(net_out["layers"], net_out["layers_post_time_skip"]):
+            # we iterate on the number of hidden layers
+            h = t_out + layer(self.activation_fn(h)) # we just inject time to our transformed hidden state
+            h = inputs + layer_post_time_skip(self.activation_fn(h)) # now a skip connection for the input
+
+        if len(net_out["layers"]) > 0:
+            h = self.activation_fn(h) # one last nonlinearity to be applied at the end of our iterations
+
+        h = net_out["out_layer"](h) # we map h back to data_dim
+
+        if self.activate_final:
+            h = self.activation_fn(h)
+
+        return h
 
     def forward(self, x_input, t, fb=None):
         steps = (t / self.T) * self.step_scale
@@ -104,15 +90,13 @@ class ScoreNetwork(torch.nn.Module):
 
         t_out = self.net_t(t_emb)
         x_out = self.net_x(x_input)
-        h = x_out + t_out
 
-        if self.shared_NN_score:
-            if fb not in {"f", "b"}:
-                raise ValueError("fb must be 'f' or 'b' when shared_NN_score=True.")
-            h = self.net_shared(h)
-            return self.net_out[fb](h)
+        inputs = x_out + t_out
 
-        return self.net_out(h)
+        if self.shared_fb_embedding:
+            return self.apply_net_out(self.net_out[fb], inputs, t_out) # we differenciate f/b 
+
+        return self.apply_net_out(self.net_out, inputs, t_out)
 
 
 class TimeNet(torch.nn.Module):

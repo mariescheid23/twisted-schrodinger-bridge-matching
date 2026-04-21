@@ -5,7 +5,7 @@ defaults:
   # - launcher: slurm_gpu
   - job
   - model: basic
-  - setting: kl_div # dsbm_toy // stunnel  // gaussian_generalized, gaussian_sb
+  - setting: stunnel # dsbm_toy // stunnel  // gaussian_generalized, gaussian_sb
   # drunken_spider, gmm, vneck are not compatible with TSBM due to vanishing cost gradient
   - cond_sampler: spline
   # - override hydra/launcher: submitit_slurm
@@ -80,7 +80,7 @@ loss_scale: False                   # apply DSBM loss rescaling : only active fo
 use_control_variate: True
 cv_lr: 1e-4
 # shared NN for the score
-shared_NN_score: False
+shared_fb_embedding: True
 # linear annealing for cost term
 use_target_annealing: False
 max_epoch_annealing: 1200            # needs to be lower than 'num_epochs', only active at the first f/b outer iteration
@@ -100,17 +100,17 @@ cache_batch_size: 1024               # batch size for conditional sampler fittin
 cache_refresh_stride: ${num_epochs}  # every ... out of the nb of epochs, refresh the conditional sampler
 
 
-bidir: null # original setting
-#bidir:
-  #pretrain_epochs: 8
-  #finetune_epochs: 8
-  #pretrain_lr: ${sbm_lr}
-  #finetune_lr: 1e-5 # single lr when shared_NN_score is True
+#bidir: null # original setting
+bidir:
+  pretrain_epochs: 2250
+  finetune_epochs: 500
+  pretrain_lr: ${sbm_lr}
+  finetune_lr: 1e-5 # single lr when shared_NN_score is True
   #finetune_lr_f: 1e-5
   #finetune_lr_b: 3e-5
-  #pretrain_cache_refresh_stride: 4
-  #finetune_cache_refresh_stride: 1
-  #finetune_change_epochs: 2
-  #finetune_start_direction: f
-  #pretrain_cv_lr: ${cv_lr}
-  #finetune_cv_lr: 0.0
+  pretrain_cache_refresh_stride: 1125
+  finetune_cache_refresh_stride: 25
+  finetune_change_epochs: 2
+  finetune_start_direction: f
+  pretrain_cv_lr: 1e-4 # ${cv_lr}
+  finetune_cv_lr: 1e-6

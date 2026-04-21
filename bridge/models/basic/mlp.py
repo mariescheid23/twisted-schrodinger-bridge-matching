@@ -11,9 +11,9 @@ class ScoreNetwork(torch.nn.Module):
 
     def __init__(self, data_dim, hidden_dim=128, num_hidden_layers=2, time_embed_dim=128, step_scale=1000,
                  activate_final=False, activation_fn=torch.nn.functional.silu, t_final=1.0,
-                 shared_fb_embedding=False, init_shared_heads_same=False, shared_head_num_hidden_layers=0):
+                 shared_fb_embedding=False):
         """Constructor fot ScoreNetwork with Fourier time embedding.
-
+py
         Args:
             * data_dim (int): Input data dimension
             * hidden_dim (int): Width of MLP layers (default is 128)
@@ -33,13 +33,16 @@ class ScoreNetwork(torch.nn.Module):
         self.activate_final = activate_final
         self.activation_fn = activation_fn
 
-        self.net_t = MLP(input_dim=time_embed_dim, output_dim=hidden_dim, hidden_dim=hidden_dim,
-                         num_hidden_layers= 1,
-                         activate_final=activate_final, activation_fn=activation_fn)
+        def make_embedding():
+            return torch.nn.ModuleDict({
+                "net_t": MLP(input_dim=time_embed_dim, output_dim=hidden_dim, hidden_dim=hidden_dim,
+                             num_hidden_layers=1,
+                             activate_final=activate_final, activation_fn=activation_fn),
+                "net_x": MLP(input_dim=data_dim, output_dim=hidden_dim, hidden_dim=hidden_dim,
+                             num_hidden_layers=0,
+                             activate_final=activate_final, activation_fn=activation_fn),
+            })
 
-        self.net_x = MLP(input_dim=data_dim, output_dim=hidden_dim, hidden_dim=hidden_dim,
-                         num_hidden_layers=0,
-                         activate_final=activate_final, activation_fn=activation_fn)
 
         def make_net_out():
             return torch.nn.ModuleDict({
@@ -53,15 +56,20 @@ class ScoreNetwork(torch.nn.Module):
                 ]),
                 "out_layer": torch.nn.Linear(hidden_dim, data_dim),
             })
-
+        
         if self.shared_fb_embedding:
-            self.net_out = torch.nn.ModuleDict({
-                "f": make_net_out(),
-                "b": make_net_out(),
+            self.embedding = make_embedding() # called once so f and b use the same embedding
+        else:
+            self.embedding = torch.nn.ModuleDict({
+                "f": make_embedding(),
+                "b": make_embedding(),
             })
 
-        else:
-            self.net_out = make_net_out()
+        self.net_out = torch.nn.ModuleDict({
+            "f": make_net_out(),
+            "b": make_net_out(),
+        })
+
 
     def apply_net_out(self, net_out, inputs, t_out):
         """
@@ -85,18 +93,18 @@ class ScoreNetwork(torch.nn.Module):
         return h
 
     def forward(self, x_input, t, fb=None):
+        assert fb in ("f", "b")
+
         steps = (t / self.T) * self.step_scale
         t_emb = get_timestep_embedding(steps, embedding_dim=self.time_embed_dim)
 
-        t_out = self.net_t(t_emb)
-        x_out = self.net_x(x_input)
+        embedding = self.embedding if self.shared_fb_embedding else self.embedding[fb]
 
+        t_out = embedding["net_t"](t_emb)
+        x_out = embedding["net_x"](x_input)
         inputs = x_out + t_out
 
-        if self.shared_fb_embedding:
-            return self.apply_net_out(self.net_out[fb], inputs, t_out) # we differenciate f/b 
-
-        return self.apply_net_out(self.net_out, inputs, t_out)
+        return self.apply_net_out(self.net_out[fb], inputs, t_out)
 
 
 class TimeNet(torch.nn.Module):

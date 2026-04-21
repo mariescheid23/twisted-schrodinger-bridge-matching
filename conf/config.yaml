@@ -5,7 +5,7 @@ defaults:
   # - launcher: slurm_gpu
   - job
   - model: basic
-  - setting: stunnel # dsbm_toy // stunnel  // gaussian_generalized, gaussian_sb
+  - setting: kl_eb_data # dsbm_toy // stunnel  // gaussian_generalized, gaussian_sb
   # drunken_spider, gmm, vneck are not compatible with TSBM due to vanishing cost gradient
   - cond_sampler: spline
   # - override hydra/launcher: submitit_slurm
@@ -114,3 +114,11 @@ bidir:
   finetune_start_direction: f
   pretrain_cv_lr: 1e-4 # ${cv_lr}
   finetune_cv_lr: 1e-6
+
+density_reg:
+  weight: 0.05   # set > 0 to enable
+  h: 0.1
+  beta: 10.0
+  include_endpoints: True
+  max_points: null
+  obs_chunk_size: 4096

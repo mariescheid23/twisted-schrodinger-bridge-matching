@@ -79,7 +79,11 @@ def get_state_cost(args):
             kernel_std=args.kl_div.kernel_std,
             y_times=args.kl_div.y_times,
             device=args.device,
-            data_path=hydra.utils.to_absolute_path(args.kl_div.data_path),
+            data_path=(
+                hydra.utils.to_absolute_path(args.kl_div.data_path)
+                if args.kl_div.get("data_path", None) is not None
+                else None ),
+            y_cfg=args.kl_div.get("y_cfg", None),
             attr=args.kl_div.attr,
             ent=args.kl_div.ent,
             cgst=args.kl_div.cgst,
@@ -88,6 +92,7 @@ def get_state_cost(args):
             obs_chunk_size=args.kl_div.obs_chunk_size,
             seed=args.seed,
             include_constants=args.kl_div.include_constants,
+            obs_keys=args.kl_div.get("obs_keys", None),
         )
         V.max_t_cost = args.T
         V.min_t_cost = 0.
@@ -159,7 +164,21 @@ def _sample_rows(x, n, seed):
         idx = torch.randint(0, x.shape[0], (n,), generator=g)
     return x[idx]
 
+def _split_train_test_rows(x, train_n, test_n, seed):
+    train_n = int(train_n)
+    test_n = int(test_n)
 
+    g = torch.Generator()
+    g.manual_seed(seed)
+
+    if x.shape[0] >= train_n + test_n:
+        idx = torch.randperm(x.shape[0], generator=g)
+        return x[idx[:train_n]], x[idx[train_n:train_n + test_n]]
+
+    return (
+        _sample_rows(x, train_n, seed),
+        _sample_rows(x, test_n, seed + 1000),
+    )
 
 def get_train_and_test_datasets(args):
     dataset_tag = getattr(args.dataset, DATASET)
@@ -191,15 +210,38 @@ def get_train_and_test_datasets(args):
         payload = np.load(hydra.utils.to_absolute_path(args.dataset.npz_path), allow_pickle=False)
         shape_x = (args.dim,)
 
-        x0_train = torch.from_numpy(payload["x0_train"]).float()
-        x0_test = torch.from_numpy(payload["x0_test"]).float()
-        xT_train = torch.from_numpy(payload["xT_train"]).float()
-        xT_test = torch.from_numpy(payload["xT_test"]).float()
+        train_n = args.dataset.dataset_size
+        test_n = args.dataset.test_dataset_size
 
-        init_ds = TensorDataset(_sample_rows(x0_train, args.dataset.dataset_size, args.seed))
-        final_ds = TensorDataset(_sample_rows(xT_train, args.dataset.dataset_size, args.seed + 1))
-        test_init_ds = TensorDataset(_sample_rows(x0_test, args.dataset.test_dataset_size, args.seed + 2))
-        test_final_ds = TensorDataset(_sample_rows(xT_test, args.dataset.test_dataset_size, args.seed + 3))
+        if all(k in payload.files for k in ["x0_train", "x0_test", "xT_train", "xT_test"]):
+            x0_train = torch.from_numpy(payload["x0_train"]).float()
+            x0_test = torch.from_numpy(payload["x0_test"]).float()
+            xT_train = torch.from_numpy(payload["xT_train"]).float()
+            xT_test = torch.from_numpy(payload["xT_test"]).float()
+        else:
+            numeric_keys = sorted([k for k in payload.files if k.isdigit()], key=lambda k: int(k))
+            if len(numeric_keys) < 2:
+                raise ValueError(
+                    "EB npz must either contain x0_train/x0_test/xT_train/xT_test "
+                    "or numeric snapshot keys like '0', '1', ..., '4'."
+                )
+
+            boundary_keys = args.dataset.get("boundary_keys", None)
+            if boundary_keys is None:
+                start_key, end_key = numeric_keys[0], numeric_keys[-1]
+            else:
+                start_key, end_key = str(boundary_keys[0]), str(boundary_keys[1])
+
+            x0_all = torch.from_numpy(payload[start_key]).float()
+            xT_all = torch.from_numpy(payload[end_key]).float()
+
+            x0_train, x0_test = _split_train_test_rows(x0_all, train_n, test_n, args.seed)
+            xT_train, xT_test = _split_train_test_rows(xT_all, train_n, test_n, args.seed + 1)
+
+        init_ds = TensorDataset(_sample_rows(x0_train, train_n, args.seed))
+        final_ds = TensorDataset(_sample_rows(xT_train, train_n, args.seed + 1))
+        test_init_ds = TensorDataset(_sample_rows(x0_test, test_n, args.seed + 2))
+        test_final_ds = TensorDataset(_sample_rows(xT_test, test_n, args.seed + 3))
 
 
     return init_ds, final_ds, test_init_ds, test_final_ds, shape_x

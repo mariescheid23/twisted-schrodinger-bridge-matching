@@ -113,6 +113,7 @@ class TSBM:
 
         # get state cost
         self.build_state_cost()
+        self.build_density_regularizer()
 
         # run from checkpoint
         self.ckpt_dir = self.args.checkpoint_dir
@@ -159,10 +160,8 @@ class TSBM:
             return self.cv_net_shared
         return self.cv_net[fb]
 
-    def score_forward(self, fb, x,t):
-        if self.shared_fb_embedding:
-            return(self.net[fb](x,t,fb=fb))
-        return(self.net[fb](x,t))
+    def score_forward(self, fb, x, t):
+        return self.net[fb](x, t, fb=fb)
 
     def set_seed(self, seed=0):
         torch.manual_seed(seed)
@@ -213,6 +212,60 @@ class TSBM:
             self.V.get_num_cost_times_per_t = self.get_num_cost_times_per_t
 
             # TODO (discrete time cost): add specific cost times into sde_ts if there are not already comprised
+
+    def build_density_regularizer(self):
+        cfg = _cfg_get(self.args, "density_reg", None)
+
+        self.density_reg_weight = float(_cfg_get(cfg, "weight", 0.0))
+        self.use_density_reg = self.density_reg_weight > 0.0
+        self.density_obs = None
+
+        if not self.use_density_reg:
+            return
+
+        self.density_reg_h = float(_cfg_get(cfg, "h", 0.1))
+        self.density_reg_beta = float(_cfg_get(cfg, "beta", 10.0))
+        self.density_reg_chunk_size = int(_cfg_get(cfg, "obs_chunk_size", 4096))
+
+        observed = []
+
+        if bool(_cfg_get(cfg, "include_endpoints", True)):
+            observed.append(self.init_ds.tensors[0].detach().cpu().float())
+            observed.append(self.final_ds.tensors[0].detach().cpu().float())
+
+        if hasattr(self.V, "y_list"):
+            observed.extend([y.detach().cpu().float() for y in self.V.y_list])
+
+        obs = torch.cat(observed, dim=0).reshape(-1, int(np.prod(self.shape_x)))
+
+        max_points = _cfg_get(cfg, "max_points", None)
+        if max_points is not None and obs.shape[0] > int(max_points):
+            idx = torch.randperm(obs.shape[0])[:int(max_points)]
+            obs = obs[idx]
+
+        self.density_obs = obs.to(self.device)
+
+    def density_potential(self, x):
+        x_flat = x.reshape(-1, self.density_obs.shape[1])
+        obs = self.density_obs.to(device=x.device, dtype=x.dtype)
+
+        max_logits = torch.full((x_flat.shape[0],), -torch.inf, device=x.device, dtype=x.dtype)
+
+        for obs_chunk in obs.split(self.density_reg_chunk_size, dim=0):
+            r = F.softplus(torch.cdist(x_flat, obs_chunk)**2 - self.density_reg_h)**2
+            max_logits = torch.maximum(max_logits, (-self.density_reg_beta * r).max(dim=1).values)
+
+        num = torch.zeros_like(max_logits)
+        den = torch.zeros_like(max_logits)
+
+        for obs_chunk in obs.split(self.density_reg_chunk_size, dim=0):
+            r = F.softplus(torch.cdist(x_flat, obs_chunk) - self.density_reg_h)
+            weights = torch.exp(-self.density_reg_beta * r - max_logits[:, None])
+            num = num + (weights * r).sum(dim=1)
+            den = den + weights.sum(dim=1)
+
+        return num / den.clamp_min(torch.finfo(den.dtype).tiny)
+
 
     def build_control_times(self):
         """Build the times for mean control points (including boundaries 0 and T).
@@ -480,9 +533,7 @@ class TSBM:
         self.cache_init_dl = None
 
     def get_sample_net(self, fb):
-        sample_net = self.net[fb]
-        if self.shared_fb_embedding:
-            sample_net=DirectionalScoreWrapper(sample_net, fb)
+        sample_net = DirectionalScoreWrapper(self.net[fb], fb)
         sample_net = sample_net.to(self.device)
         sample_net.eval()
         return sample_net
@@ -1218,6 +1269,23 @@ class TSBM_Spline(TSBM):
 
         # Optimize the spline
         loss_fn = gpath_lib.build_loss_fn(gpath=gpath, V=self.V, discrete_setting=self.discrete_cfg)
+        if self.use_density_reg:
+            base_loss_fn = loss_fn
+
+            def loss_fn(t, xt, ut):
+                loss = base_loss_fn(t, xt, ut)
+
+                if self.args.cost_name in DISC_STATE_COSTS:
+                    # discrete time: t is the vector of allowed cost times
+                    j = torch.randint(xt.shape[2], (1,), device=xt.device)
+                    x_reg = xt.index_select(2, j).squeeze(2)
+                else:
+                    # continuous time: sample one random time in (0, T)
+                    t_reg = (self.T - 4 * self.eps) * torch.rand(1, device=xt.device) + 2 * self.eps
+                    x_reg = gpath.sample_xt(t_reg, xt.shape[1]).squeeze(2)
+
+                return loss + self.density_reg_weight * self.density_potential(x_reg).mean()
+
         with torch.enable_grad():
             vi_results = gpath_lib.fit(ccfg=self.args.spline, gpath=gpath, fb=fb, loss_fn=loss_fn,
                                        cost_name=self.args.cost_name, discrete_cfg=self.discrete_cfg,

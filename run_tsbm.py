@@ -20,7 +20,12 @@ def run(args):
     assert len(init_ds) == len(final_ds), 'Test and final train datasets should be of same length.'
     assert len(test_init_ds) == len(test_final_ds), 'Test and final train datasets should be of same length.'
 
-    if args.cost_name == ZERO_COST:
+    #if args.cost_name == ZERO_COST:
+        #imf = DSBM(init_ds, final_ds, test_init_ds, test_final_ds, shape_x, args, accelerator=accelerator)
+    #else:
+        #imf = TSBM_Spline(init_ds, final_ds, test_init_ds, test_final_ds, shape_x, args, accelerator=accelerator)
+
+    if args.cost_name == ZERO_COST and args.spline.vi_loss != "gsbm":
         imf = DSBM(init_ds, final_ds, test_init_ds, test_final_ds, shape_x, args, accelerator=accelerator)
     else:
         imf = TSBM_Spline(init_ds, final_ds, test_init_ds, test_final_ds, shape_x, args, accelerator=accelerator)
@@ -30,7 +35,7 @@ def run(args):
     accelerator.print('Number of parameters for velocity drift:',
                       sum(p.numel() for p in imf.net['f'].parameters()))
     if args.use_control_variate:
-        cv_net = imf.get_cv_net('f')
+        cv_net = imf.cv_net['f']
         accelerator.print(cv_net)
         accelerator.print(
             'Number of parameters for control variate:',

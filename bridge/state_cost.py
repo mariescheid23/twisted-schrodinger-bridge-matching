@@ -244,8 +244,11 @@ def obstacle_cfg_stunnel(dim=2):
     a, b, c = 20, 1, 90
     if dim == 2:
         centers = [[5., 6.], [-5., -6.]]  # old 2D behavior
+    elif dim==5:
+        centers=[[5,6,0,0,0], [-5,-6,0,0,0]]
     else:
-        centers = [[5.] * dim, [-6.] * dim]  # true dim-D obstacle
+        centers = [[5., 6.] + [5.] * (dim - 2), [-5., -6.] + [-5.] * (dim - 2)]
+
     return a, b, c, centers
 
 
@@ -303,8 +306,33 @@ def obstacle_cost_stunnel(xt, beta=1.0, threshold=20.):
     cost = (c1 + c2).reshape(*Bs)
     return cost
 
-
 def obstacle_cost_stunnel_mog(xt, mult_const=1000., scale_x=2.0, scale_y=8.0):
+    centers = torch.as_tensor(obstacle_cfg_stunnel(xt.shape[-1])[3],
+                              dtype=xt.dtype, device=xt.device)
+
+    scale = torch.full_like(centers, scale_x)
+    scale[:, 1] = scale_y
+
+    diff = xt.unsqueeze(-2) - centers
+    d2 = ((diff / scale) ** 2).sum(dim=-1)
+
+    amp = mult_const / (2.0 * math.pi * scale_x * scale_y)
+    return amp * torch.exp(-0.5 * d2).sum(dim=-1)
+
+def obstacle_cost_stunnel_barrier_to_try(xt, sharpness=20.0, strength=1.0):
+    centers = torch.as_tensor(obstacle_cfg_stunnel(xt.shape[-1])[3],
+                              dtype=xt.dtype, device=xt.device)
+
+    radii = torch.full_like(centers, 2.0)
+    radii[:, 1] = 8.0
+
+    diff = xt.unsqueeze(-2) - centers
+    d2 = ((diff / radii) ** 2).sum(dim=-1)
+
+    return strength * F.softplus(sharpness * (1.0 - d2)).sum(dim=-1)
+
+
+def obstacle_cost_stunnel_mog_first(xt, mult_const=1000., scale_x=2.0, scale_y=8.0):
     shape_batch, D = xt.shape[:-1], xt.shape[-1]
 
     _, _, _, centers = obstacle_cfg_stunnel(D)
@@ -323,13 +351,12 @@ def obstacle_cost_stunnel_mog(xt, mult_const=1000., scale_x=2.0, scale_y=8.0):
 
     # Exact old 2D shape; RMS-like distance in higher dimension.
     energy = 0.5 * sq_dist
-    if D > 2:
-        energy = energy * (2.0 / D)
 
     # Keep the old 2D Gaussian peak scale.
-    amp_2d = mult_const / (2.0 * math.pi * scale_x * scale_y)
+    amp = mult_const / (2.0 * math.pi * scale_x * scale_y)
+    #amp = mult_const / ((2.0 * math.pi) ** (D / 2) * scale_x ** (D - 1) * scale_y)
 
-    return amp_2d * torch.exp(-energy).sum(dim=-1)
+    return amp * torch.exp(-energy).sum(dim=-1)
 
 
 def obstacle_cost_vneck(xt):
@@ -569,36 +596,11 @@ class KLStateCost(torch.nn.Module):
     pointwise KL decomposition log p_t(x) - log mu_k(x).
     """
 
-    def __init__(
-        self,
-        dim,
-        t_final,
-        kernel_std=None,
-        y_times=None,
-        device=None,
-        data_path=None,
-        obs_list=None,
-        attr=1.0,
-        ent=0.0,
-        cgst=0.0,
-        num_s_per_t=1,
-        max_points_per_time=None,
-        obs_chunk_size=1024,
-        seed=0,
-        include_constants=True,
-        obs_keys=None,
-        cost_std=None,
-        y_cfg=None,
-    ):
+    def __init__(self, dim, t_final, kernel_std=None, y_times=None, device=None, data_path=None, obs_list=None, 
+                 attr=1.0, ent=0.0, cgst=0.0, num_s_per_t=1, max_points_per_time=None, obs_chunk_size=1024, seed=0, 
+                 include_constants=True, obs_keys=None, cost_std=None,  y_cfg=None, ):
+        
         super().__init__()
-
-        if kernel_std is None:
-            kernel_std = cost_std
-        if kernel_std is None:
-            raise ValueError("MY_KL needs kernel_std, e.g. args.kl_div.kernel_std.")
-        if y_times is None:
-            raise ValueError("MY_KL needs y_times.")
-
         self.dim = int(dim)
         self.t_final = float(t_final)
         self.device = device
@@ -622,76 +624,44 @@ class KLStateCost(torch.nn.Module):
         for k, y in enumerate(raw_list):
             y_np = y.detach().cpu().numpy() if isinstance(y, torch.Tensor) else np.asarray(y)
             y_np = y_np.astype(np.float32)
-
-            if y_np.ndim != 2 or y_np.shape[1] != self.dim:
-                raise ValueError(
-                    f"Snapshot {k} must have shape (M_k, {self.dim}); got {y_np.shape}."
-                )
-            if y_np.shape[0] == 0:
-                raise ValueError(f"Snapshot {k} is empty.")
-
             if max_points_per_time is not None and y_np.shape[0] > max_points_per_time:
                 idx = rng.choice(y_np.shape[0], size=max_points_per_time, replace=False)
                 y_np = y_np[idx]
-
             self.y_list.append(torch.from_numpy(y_np).to(device))
 
         self.gaussian_const = 0.5 * self.dim * math.log(2.0 * math.pi * self.sigma2)
 
     def _load_snapshots(self, data_path, obs_list, obs_keys, y_cfg, seed):
         if obs_list is not None:
-            if len(obs_list) != self.K:
-                raise ValueError(f"obs_list must have length {self.K}.")
             return obs_list
 
         if y_cfg is not None:
             return self._build_gaussian_snapshots(y_cfg, seed)
-
-        if data_path is None:
-            raise ValueError("KLStateCost needs data_path, obs_list, or y_cfg.")
 
         payload = np.load(data_path, allow_pickle=False)
         files = list(payload.files)
 
         if obs_keys is not None:
             keys = [str(k) for k in obs_keys]
-            if len(keys) != self.K:
-                raise ValueError(f"obs_keys must have length {self.K}.")
             return [payload[k] for k in keys]
 
         numeric_keys = sorted([k for k in files if k.isdigit()], key=lambda x: int(x))
         if numeric_keys:
             if len(numeric_keys) == self.K + 2:
                 numeric_keys = numeric_keys[1:-1]
-            if len(numeric_keys) != self.K:
-                raise ValueError(
-                    f"Found {len(numeric_keys)} numeric snapshots for K={self.K}. "
-                    "Set kl_div.obs_keys explicitly."
-                )
+
             return [payload[k] for k in numeric_keys]
 
         raise ValueError("Could not infer snapshots from npz.")
 
     def _build_gaussian_snapshots(self, y_cfg, seed):
-        if y_cfg["setting"] != "default":
-            raise ValueError("KLStateCost synthetic y_cfg only supports setting=default.")
-
         y_types = y_cfg["y_types"]
         y_centers = y_cfg["y_centers"]
         y_vars = y_cfg["y_vars"]
         y_nbs = y_cfg["y_nbs"]
 
-        if not (self.K == len(y_types) == len(y_centers) == len(y_vars) == len(y_nbs)):
-            raise ValueError("Mismatch between K and y_cfg lengths.")
-
         raw_list = []
         for i in range(self.K):
-            if y_types[i] not in ["gaussian", "gmm"]:
-                raise ValueError(f"Unknown y_type: {y_types[i]}")
-
-            if not (0.0 < self.y_times[i] < self.t_final):
-                raise ValueError("Cost times must be strictly inside (0, T).")
-
             distr = Gaussian if y_types[i] == "gaussian" else GaussianMixture
             generator = torch.Generator()
             generator.manual_seed(seed + i)
@@ -699,13 +669,9 @@ class KLStateCost(torch.nn.Module):
             p = distr(y_centers[i], y_vars[i], device="cpu", generator=generator)
             y = p(y_nbs[i])
 
-            if y.shape[1] != self.dim:
-                raise ValueError("Prior samples must have same dimension as x.")
-
             raw_list.append(y)
 
         return raw_list
-
 
     def _sqdist(self, x, y):
         x2 = (x ** 2).sum(dim=-1, keepdim=True)
@@ -731,8 +697,6 @@ class KLStateCost(torch.nn.Module):
             t = t.reshape(-1).long().to(xt.device)
             if t.numel() == 1 and xt.shape[0] > 1:
                 t = t.expand(xt.shape[0])
-            if xt.shape[0] != t.shape[0]:
-                raise ValueError("For 2D xt, t must have one index per sample.")
 
             out = torch.zeros(xt.shape[0], device=xt.device, dtype=xt.dtype)
             for k in torch.unique(t).detach().cpu().tolist():
@@ -741,12 +705,8 @@ class KLStateCost(torch.nn.Module):
             return out
 
         T, D = xt.shape[-2:]
-        if D != self.dim:
-            raise ValueError(f"Expected dim={self.dim}, got {D}.")
 
         t = t.reshape(-1).long().to(xt.device)
-        if t.shape != (T,):
-            raise ValueError(f"Expected t shape {(T,)}, got {tuple(t.shape)}.")
 
         out = torch.zeros(xt.shape[:-1], device=xt.device, dtype=xt.dtype)
         batch_shape = xt.shape[:-2]
@@ -765,13 +725,9 @@ class KLStateCost(torch.nn.Module):
 
         if imf_train:
             if self.ent > 0:
-                V = V + self.ent * batch_entropy_cost(
-                    xt, cost_times, cond_sampler, self.num_s_per_t
-                )
+                V = V + self.ent * batch_entropy_cost( xt, cost_times, cond_sampler, self.num_s_per_t)
             elif self.cgst > 0:
-                V = V + self.cgst * batch_congestion_cost(
-                    xt, cost_times, cond_sampler, self.num_s_per_t
-                )
+                V = V + self.cgst * batch_congestion_cost(xt, cost_times, cond_sampler, self.num_s_per_t )
         else:
             if self.ent > 0:
                 V = V + self.ent * entropy_cost(xt, cost_times, cond_sampler)
@@ -779,3 +735,94 @@ class KLStateCost(torch.nn.Module):
                 V = V + self.cgst * congestion_cost(xt)
 
         return V
+
+class TrajNetPotential(torch.nn.Module):
+    def __init__(self, dim, t_final, h=0.1, beta=1, device=None, data_path=None, obs_list=None, 
+                 y_cfg=None, y_times=None, obs_keys=None, include_endpoints=True, 
+                 max_points_per_time=None, obs_chunk_size=1024, seed=0, amp=1,):
+
+        super().__init__()
+        self.dim = int(dim)
+        self.t_final = float(t_final)
+        self.device = device
+        self.obs_chunk_size = int(obs_chunk_size)
+        self.K = len(y_times)
+        self.y_times = torch.tensor(y_times, dtype=torch.float32, device=device)
+        self.include_endpoints = bool(include_endpoints)
+
+        self.beta = float(beta)
+        self.density_reg_h = float(h)
+        self.amp = float(amp)
+        assert self.density_reg_h > 0
+
+        raw_list = self._load_snapshots(data_path, obs_list, obs_keys, y_cfg, seed)
+        rng = np.random.default_rng(seed)
+
+        self.y_list = []
+        for y in raw_list:
+            y_np = y.detach().cpu().numpy() if isinstance(y, torch.Tensor) else np.asarray(y)
+            y_np = y_np.astype(np.float32)
+
+            if max_points_per_time is not None and y_np.shape[0] > max_points_per_time:
+                idx = rng.choice(y_np.shape[0], size=max_points_per_time, replace=False)
+                y_np = y_np[idx]
+
+            self.y_list.append(torch.from_numpy(y_np))
+
+        self.density_obs = torch.cat(self.y_list, dim=0).to(device)
+
+
+    def _load_snapshots(self, data_path, obs_list, obs_keys, y_cfg, seed):
+        if obs_list is not None:
+            return obs_list
+
+        if y_cfg is not None:
+            return self._build_gaussian_snapshots(y_cfg, seed)
+
+        payload = np.load(data_path, allow_pickle=False)
+        files = list(payload.files)
+
+        if obs_keys is not None:
+            keys = [str(k) for k in obs_keys]
+            return [payload[k] for k in keys]
+
+        numeric_keys = sorted([k for k in files if k.isdigit()], key=lambda x: int(x))
+        if numeric_keys:
+            if (not self.include_endpoints) and len(numeric_keys) == self.K + 2:
+                numeric_keys = numeric_keys[1:-1]
+            return [payload[k] for k in numeric_keys]
+
+    def _build_gaussian_snapshots(self, y_cfg, seed):
+        y_types = y_cfg["y_types"]
+        y_centers = y_cfg["y_centers"]
+        y_vars = y_cfg["y_vars"]
+        y_nbs = y_cfg["y_nbs"]
+
+        raw_list = []
+        for i in range(self.K):
+            distr = Gaussian if y_types[i] == "gaussian" else GaussianMixture
+            generator = torch.Generator()
+            generator.manual_seed(seed + i)
+
+            p = distr(y_centers[i], y_vars[i], device="cpu", generator=generator)
+            y = p(y_nbs[i])
+
+            raw_list.append(y)
+
+        return raw_list
+
+    def density_potential(self, x):
+        shape = x.shape[:-1]
+        x_flat = x.reshape(-1, self.dim)
+
+        obs = self.density_obs.to(device=x_flat.device, dtype=x_flat.dtype)
+
+        r = F.softplus(torch.cdist(x_flat, obs).pow(2) - self.density_reg_h ** 2)
+        weights = torch.softmax(-self.beta * r, dim=1)
+        U = (weights * r).sum(dim=1)
+
+        return U.reshape(shape)
+    
+    def forward(self, xt, t, cond_sampler=None, imf_train=False):
+        return self.amp * self.density_potential(xt)
+

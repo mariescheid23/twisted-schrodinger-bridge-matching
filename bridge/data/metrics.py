@@ -177,3 +177,43 @@ class MMD_loss(nn.Module):
         YX = kernels[batch_size:, :batch_size]
         loss = torch.mean(XX + YY - XY - YX)
         return loss
+
+from torch.distributions import Normal, Independent, kl_divergence
+
+
+@torch.no_grad()
+def brownian_bridge_marginal_mean_var(x0, x1, ts, sigma, T):
+    """
+    Analytic marginal mean and variance of the Brownian bridge mixture
+    induced by endpoint pairs (x0, x1)
+    """
+    tt = ts.view(-1, 1, 1).to(x0.device)  # (L, 1, 1)
+
+    interp = (1.0 - tt / T) * x0[None, :, :] + (tt / T) * x1[None, :, :]
+    mean = interp.mean(dim=1)
+
+    endpoint_var = interp.var(dim=1, unbiased=False)
+
+    bridge_var = sigma ** 2 * ts * (T - ts) / T
+    bridge_var = bridge_var.to(x0.device).view(-1, 1)
+
+    var = endpoint_var + bridge_var
+    return mean, var
+
+
+@torch.no_grad()
+def gaussian_kl_to_mean_var(x, target_mean, target_var, eps=1e-8):
+    """
+    KL(N_x || N_target), where N_x is empirical diagonal Gaussian.
+
+    x: (B, D)
+    target_mean: (D,)
+    target_var: (D,)
+    """
+    mx = x.mean(dim=0)
+    vx = x.var(dim=0, unbiased=False).clamp_min(eps)
+
+    target_var = target_var.clamp_min(eps)
+    D = x.shape[-1]
+
+    return 0.5 * ( torch.log(target_var / vx).sum()  + (vx / target_var).sum()+ ((mx - target_mean) ** 2 / target_var).sum() - D )

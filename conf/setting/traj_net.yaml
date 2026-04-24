@@ -1,0 +1,37 @@
+# @package _global_
+
+setting_name: traj_net
+cost_name: traj_net
+dim: 2
+
+dataset:
+  load_data: False
+  data_name: gaussian
+  mu_0: [-7, 0]
+  mu_1: [7, 0]
+  var_0: 0.2
+  var_1: 0.2
+  dataset_size: 8192
+  test_dataset_size: 2048
+
+traj_net:
+  weight: 0.2
+  h: 0.75
+  beta: 5.0
+  y_times: [0.5, 1.0, 1.5]
+  y_cfg:
+    setting: default
+    y_types: [gaussian, gaussian, gaussian]
+    y_centers: [[-4, 2], [0, 0], [4, -2]]
+    y_vars: [0.3, 0.3, 0.3]
+    y_nbs: [200, 200, 200]
+    seed: ${seed}
+  include_endpoints: false
+  max_points_per_time: null
+  obs_chunk_size: 4096
+
+max_t_cost: 1.0
+min_t_cost: 0.0
+
+plot:
+  lim: 10

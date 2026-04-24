@@ -5,7 +5,7 @@ defaults:
   # - launcher: slurm_gpu
   - job
   - model: basic
-  - setting: kl_eb_data # dsbm_toy // stunnel  // gaussian_generalized, gaussian_sb
+  - setting: gaussian_generalized # dsbm_toy // stunnel  // gaussian_generalized, gaussian_sb
   # drunken_spider, gmm, vneck are not compatible with TSBM due to vanishing cost gradient
   - cond_sampler: spline
   # - override hydra/launcher: submitit_slurm
@@ -22,7 +22,7 @@ CSV_log_dir: ./
 log_epoch_stride: 20       # every ... training epochs, log the training loss
 
 ## Test setting (to compute metrics)
-test_batch_size: 512
+test_batch_size: 512 # 1024
 test_epoch_stride: 200     # every ... training epochs, plot particles & compute test metrics
 test_num_steps: 200        # nb of timesteps used at eval simulation (take it large)
 log_num_times: 200         # nb of timesteps to be saved for test loss computation (>1 and <= test_num_steps+1) (take it large)
@@ -79,7 +79,7 @@ loss_scale: False                   # apply DSBM loss rescaling : only active fo
 # control variate for cost term : can be used with TSBM & DSBM (not GSBM)
 use_control_variate: True
 cv_lr: 1e-4
-# shared NN for the score
+# shared embedding with f/b-specific output heads
 shared_fb_embedding: True
 # linear annealing for cost term
 use_target_annealing: False
@@ -115,10 +115,3 @@ bidir:
   pretrain_cv_lr: 1e-4 # ${cv_lr}
   finetune_cv_lr: 1e-6
 
-density_reg:
-  weight: 0.05   # set > 0 to enable
-  h: 0.1
-  beta: 10.0
-  include_endpoints: True
-  max_points: null
-  obs_chunk_size: 4096

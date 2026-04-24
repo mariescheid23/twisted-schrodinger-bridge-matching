@@ -4,7 +4,7 @@ from omegaconf import OmegaConf
 import numpy as np
 from ..models import *
 from ..data.utils import Gaussian, GaussianMixture
-from ..state_cost import ZeroStateCost, CrowdNavStateCost, QuadraticStateCost, KLStateCost
+from ..state_cost import ZeroStateCost, CrowdNavStateCost, QuadraticStateCost, KLStateCost, TrajNetPotential
 from .plotters import *
 from torch.utils.data import TensorDataset
 import os
@@ -19,7 +19,7 @@ def worker_init_fn(worker_id):
 
 def get_plotter(runner, args):
     state_cost_tag = getattr(args, COST_NAME)
-    if state_cost_tag in [ZERO, GMM, STUNNEL, VNECK, DRUNKEN_SPIDER]:
+    if state_cost_tag in [ZERO, GMM, STUNNEL, VNECK, DRUNKEN_SPIDER, TRAJ_NET]:
         return AllTimeStateCostPlotter(runner, args)
     elif state_cost_tag == QUADRATIC:
         if args.quad_cost.compute_ground_truth:
@@ -42,6 +42,7 @@ VNECK = 'vneck'
 DRUNKEN_SPIDER = 'drunken_spider'
 QUADRATIC = 'quadratic'
 KL_div = 'kl_div'
+TRAJ_NET = 'traj_net'
 
 
 def get_state_cost(args):
@@ -96,6 +97,32 @@ def get_state_cost(args):
         )
         V.max_t_cost = args.T
         V.min_t_cost = 0.
+    
+    elif state_cost_tag == TRAJ_NET:
+        V = TrajNetPotential(
+            dim=args.dim,
+            t_final=args.T,
+            h=args.traj_net.h,
+            beta=args.traj_net.beta,
+            weight=args.traj_net.weight,
+            device=args.device,
+            data_path=(
+                hydra.utils.to_absolute_path(args.traj_net.data_path)
+                if args.traj_net.get("data_path", None) is not None
+                else None
+            ),
+            obs_list=None,
+            y_cfg=args.traj_net.get("y_cfg", None),
+            y_times=args.traj_net.y_times,
+            obs_keys=args.traj_net.get("obs_keys", None),
+            include_endpoints=args.traj_net.get("include_endpoints", False),
+            max_points_per_time=args.traj_net.get("max_points_per_time", None),
+            obs_chunk_size=args.traj_net.get("obs_chunk_size", 1024),
+            seed=args.seed,
+        )
+        V.max_t_cost = args.max_t_cost
+        V.min_t_cost = args.min_t_cost
+
 
     return V
 

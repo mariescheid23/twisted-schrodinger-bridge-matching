@@ -62,6 +62,8 @@ def save_fig(save_dir, name, pdf=False):
     plt.close()
     return path
 
+import torch
+
 
 @torch.no_grad()
 def plot_2D_scatter(ax, x, label=None, s=2, c=None, color=None, zorder=0, marker=None, title=None, alpha=1.0, pca=None):
@@ -70,7 +72,7 @@ def plot_2D_scatter(ax, x, label=None, s=2, c=None, color=None, zorder=0, marker
 
     Only plot the first two coordinates.
     """
-    if pca is None:
+    if pca is None: # projection on the first 2 coordinates
         x = x[:, :2]
     else:
         mean, components= pca
@@ -101,6 +103,11 @@ class Plotter(object):
         self.imf = imf
         self.args = args
         self.negative_cost = False
+
+        # to see if we have a zero cost potential to plot the KL
+        V = self.imf.V
+        self.has_exact_bb_reference = (self.args.cost_name == "zero"
+                                       or (hasattr(V, "attr") and hasattr(V, "ent") and hasattr(V, "cgst") and abs(float(V.attr)) < 1e-12 and abs(float(V.ent)) < 1e-12 and abs(float(V.cgst)) < 1e-12))
 
         self.make_gif = self.args.make_gif
         self.plot_boundary = self.args.plot_boundary
@@ -184,6 +191,12 @@ class Plotter(object):
         # Save trajectory plot
         if self.imf.accelerator.is_main_process:
             self.plot_sequence_joint(x_tot[:, :self.plot_npar], ts, x_target[:self.plot_npar], i, n, fb)
+
+            if fb == "f":
+                x0 = x_start[:self.plot_npar]
+                x1 = self.target_data["f"][:self.plot_npar]
+                xf = x_tot[:, :self.plot_npar]
+                self.plot_final_sde_bb_check(x0, x1, xf, ts, i, n)
 
         torch.cuda.empty_cache()
         return out
@@ -320,6 +333,106 @@ class Plotter(object):
                 plot_paths.append(path)
 
             make_gif(plot_paths, output_directory=gif_dir, gif_name=name)
+
+    @torch.no_grad()
+    def plot_final_sde_bb_check(self, x0, x1, xf, ts, i, n):
+        """
+        x0: (B, D), initial samples
+        x1: (B, D), paired final samples
+        xf: (L, B, D), learned forward SDE samples in increasing time
+        ts: (L,), increasing times
+        """
+        if not self.has_exact_bb_reference:
+            return
+
+        device = self.imf.device
+        x0 = x0.to(device)
+        x1 = x1.to(device)
+        xf = xf.to(device)
+        ts = ts.to(device)
+
+        sample_net_b = self.imf.get_sample_net("b")
+
+        xb, _, ts_b = self.imf.langevin.sample_sde(x1, sample_net_b, "b",self.sde_ts,self.id_to_log,save_pred=False, )
+
+        # sample_sde gives backward logs in backward-time order; sort them by absolute time.
+        sort_b = torch.argsort(ts_b)
+        ts_b = ts_b[sort_b]
+        xb = xb[:, sort_b]          # (B, L, D)
+
+        assert torch.allclose(ts, ts_b, atol=1e-6), (ts, ts_b)
+
+        # Ensure xf has shape (B, L, D)
+        if xf.shape[0] == len(ts):
+            xf = xf.permute(1, 0, 2)
+        elif xf.shape[1] == len(ts):
+            pass
+        else:
+            raise ValueError(f"Unexpected xf shape {xf.shape} for len(ts)={len(ts)}")
+
+        bb_mean, bb_var = brownian_bridge_marginal_mean_var(x0, x1, ts, self.sigma, self.T)
+
+        kl_f_bb = []
+        kl_b_bb = []
+        mean_err_f_bb = []
+        mean_err_b_bb = []
+        var_err_f_bb = []
+        var_err_b_bb = []
+
+        for k in range(len(ts)):
+            xfk = xf[:, k]
+            xbk = xb[:, k]
+            bb_mean_k = bb_mean[k]
+            bb_var_k = bb_var[k]
+
+            kl_f_bb.append(gaussian_kl_to_mean_var(xfk, bb_mean_k, bb_var_k).cpu())
+            kl_b_bb.append(gaussian_kl_to_mean_var(xbk, bb_mean_k, bb_var_k).cpu())
+
+            mean_err_f_bb.append(torch.linalg.norm(xfk.mean(0) - bb_mean_k).cpu())
+            mean_err_b_bb.append(torch.linalg.norm(xbk.mean(0) - bb_mean_k).cpu())
+
+            var_err_f_bb.append(torch.linalg.norm(
+                xfk.var(0, unbiased=False) - bb_var_k
+            ).cpu())
+            var_err_b_bb.append(torch.linalg.norm(
+                xbk.var(0, unbiased=False) - bb_var_k
+            ).cpu())
+
+        kl_f_bb = torch.stack(kl_f_bb)
+        kl_b_bb = torch.stack(kl_b_bb)
+        mean_err_f_bb = torch.stack(mean_err_f_bb)
+        mean_err_b_bb = torch.stack(mean_err_b_bb)
+        var_err_f_bb = torch.stack(var_err_f_bb)
+        var_err_b_bb = torch.stack(var_err_b_bb)
+
+        im_dir = os.path.join(self.im_dir, f"imf_iter_{n}_final_sde_bb_check")
+        os.makedirs(im_dir, exist_ok=True)
+
+        ts_cpu = ts.cpu()
+        fig, axs = get_fig_axes(ncol=4, ax_length_in=2.5)
+
+        axs[0].plot(ts_cpu, kl_f_bb)
+        axs[0].axhline(0.0, color="black", linestyle="--", linewidth=1)
+        axs[0].set_title(r"$\mathrm{KL}(q_f \| BB)$")
+
+        axs[1].plot(ts_cpu, kl_b_bb)
+        axs[1].axhline(0.0, color="black", linestyle="--", linewidth=1)
+        axs[1].set_title(r"$\mathrm{KL}(q_b \| BB)$")
+
+        axs[2].plot(ts_cpu, mean_err_f_bb, label="f")
+        axs[2].plot(ts_cpu, mean_err_b_bb, label="b")
+        axs[2].axhline(0.0, color="black", linestyle="--", linewidth=1)
+        axs[2].set_title(r"$\|\mu - \mu_{BB}\|$")
+        axs[2].legend()
+
+        axs[3].plot(ts_cpu, var_err_f_bb, label="f")
+        axs[3].plot(ts_cpu, var_err_b_bb, label="b")
+        axs[3].axhline(0.0, color="black", linestyle="--", linewidth=1)
+        axs[3].set_title(r"$\|var - var_{BB}\|$")
+        axs[3].legend()
+
+        save_fig(im_dir, f"step_{i}")
+
 
     @torch.no_grad()
     def plot_gpath_2d(self, vi_results, n, fb, index_batch, cmap='Greens'):

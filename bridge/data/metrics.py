@@ -178,42 +178,74 @@ class MMD_loss(nn.Module):
         loss = torch.mean(XX + YY - XY - YX)
         return loss
 
-from torch.distributions import Normal, Independent, kl_divergence
+
+import os
+import matplotlib.pyplot as plt
 
 
 @torch.no_grad()
-def brownian_bridge_marginal_mean_var(x0, x1, ts, sigma, T):
+def compute_conditional_bridge_kl(x0, x1, gpath, ts, sigma=None, T=None, eps=1e-8):
     """
-    Analytic marginal mean and variance of the Brownian bridge mixture
-    induced by endpoint pairs (x0, x1)
+    Forward KL: KL(Q_BB(. | x0, x1) || Q_psi(. | x0, x1))
     """
-    tt = ts.view(-1, 1, 1).to(x0.device)  # (L, 1, 1)
+    device = x0.device
+    dtype = x0.dtype
 
-    interp = (1.0 - tt / T) * x0[None, :, :] + (tt / T) * x1[None, :, :]
-    mean = interp.mean(dim=1)
+    #ts = ts.to(device=device, dtype=dtype)
+    #x1 = x1.to(device=device, dtype=dtype)
 
-    endpoint_var = interp.var(dim=1, unbiased=False)
+    B, D = x0.shape
+    S = ts.shape[0]
 
-    bridge_var = sigma ** 2 * ts * (T - ts) / T
-    bridge_var = bridge_var.to(x0.device).view(-1, 1)
+    if sigma is None:
+        sigma = gpath.sigma
+    if T is None:
+        T = gpath.t_final
 
-    var = endpoint_var + bridge_var
-    return mean, var
+    # learned path marginals using gpath
+    mean_est = gpath.mean(ts)              # mean batches des stochastic interp (B, S, D)
+    std_est = gpath.gamma(ts)              # idem var (B, S, 1)
+
+    # true Brownian bridge conditionals
+    alpha = (ts / T).view(1, S, 1)
+    mean_bb = (1.0 - alpha) * x0[:, None, :] + alpha * x1[:, None, :]
+    std_bb = sigma * torch.sqrt(ts * (T - ts) / T)
+    std_bb = std_bb.view(1, S, 1).expand(B, S, 1)
+
+    var_est = std_est.square()
+    var_bb = std_bb.square()
+
+    mean_err = (mean_est - mean_bb).square().sum(dim=-1)  # (B, S)
+
+    # KL(N_bb || N_psi), with scalar covariance at each time.
+    var_est=var_est.squeeze(-1)
+    var_bb=var_bb.squeeze(-1)
+    kl_bs = 0.5 * ( D * torch.log(var_est / var_bb)+ D * var_bb / var_est+ mean_err / var_est- D)
+
+    kl_t = kl_bs.mean(dim=0)
+
+    return kl_t, kl_bs
 
 
-@torch.no_grad()
-def gaussian_kl_to_mean_var(x, target_mean, target_var, eps=1e-8):
+def plot_conditional_bridge_kl(ts, kl_t, save_dir, name="conditional_bridge_kl"):
     """
-    KL(N_x || N_target), where N_x is empirical diagonal Gaussian.
-
-    x: (B, D)
-    target_mean: (D,)
-    target_var: (D,)
+    Simple plot for the KL curve returned by compute_conditional_bridge_kl.
     """
-    mx = x.mean(dim=0)
-    vx = x.var(dim=0, unbiased=False).clamp_min(eps)
+    os.makedirs(save_dir, exist_ok=True)
 
-    target_var = target_var.clamp_min(eps)
-    D = x.shape[-1]
+    ts = ts.detach().cpu()
+    kl_t = kl_t.detach().cpu()
 
-    return 0.5 * ( torch.log(target_var / vx).sum()  + (vx / target_var).sum()+ ((mx - target_mean) ** 2 / target_var).sum() - D )
+    plt.figure(figsize=(4, 3))
+    plt.plot(ts, kl_t)
+    plt.xlabel("t")
+    plt.ylabel("KL(Q_BB || Q^psi")
+    plt.yscale("log")
+    plt.grid(alpha=0.3)
+
+    path = os.path.join(save_dir, name + ".png")
+    plt.tight_layout()
+    plt.savefig(path, dpi=200)
+    plt.close()
+
+    return path

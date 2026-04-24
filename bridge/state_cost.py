@@ -319,18 +319,6 @@ def obstacle_cost_stunnel_mog(xt, mult_const=1000., scale_x=2.0, scale_y=8.0):
     amp = mult_const / (2.0 * math.pi * scale_x * scale_y)
     return amp * torch.exp(-0.5 * d2).sum(dim=-1)
 
-def obstacle_cost_stunnel_barrier_to_try(xt, sharpness=20.0, strength=1.0):
-    centers = torch.as_tensor(obstacle_cfg_stunnel(xt.shape[-1])[3],
-                              dtype=xt.dtype, device=xt.device)
-
-    radii = torch.full_like(centers, 2.0)
-    radii[:, 1] = 8.0
-
-    diff = xt.unsqueeze(-2) - centers
-    d2 = ((diff / radii) ** 2).sum(dim=-1)
-
-    return strength * F.softplus(sharpness * (1.0 - d2)).sum(dim=-1)
-
 
 def obstacle_cost_stunnel_mog_first(xt, mult_const=1000., scale_x=2.0, scale_y=8.0):
     shape_batch, D = xt.shape[:-1], xt.shape[-1]

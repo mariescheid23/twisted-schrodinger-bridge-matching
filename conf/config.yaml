@@ -100,18 +100,22 @@ cache_batch_size: 1024               # batch size for conditional sampler fittin
 cache_refresh_stride: ${num_epochs}  # every ... out of the nb of epochs, refresh the conditional sampler
 
 
-#bidir: null # original setting
+## Bidirectional setting
+
+checkpoint_pretraining: null
+checkpoint_finetuning: null
+checkpoint_cv_pretraining: null
+checkpoint_cv_finetuning: null
+optimizer_checkpoint_pretraining: null
+optimizer_checkpoint_finetuning: null
+
 bidir:
   pretrain_epochs: 2250
   finetune_epochs: 500
   pretrain_lr: ${sbm_lr}
-  finetune_lr: 1e-5 # single lr when shared_NN_score is True
-  #finetune_lr_f: 1e-5
-  #finetune_lr_b: 3e-5
+  finetune_lr: 1e-5
+  pretrain_cv_lr: ${cv_lr}
+  finetune_cv_lr: 1e-5
   pretrain_cache_refresh_stride: 1125
   finetune_cache_refresh_stride: 25
-  finetune_change_epochs: 2
   finetune_start_direction: f
-  pretrain_cv_lr: 1e-4 # ${cv_lr}
-  finetune_cv_lr: 1e-6
-

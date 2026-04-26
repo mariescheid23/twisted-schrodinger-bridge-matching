@@ -244,8 +244,8 @@ def obstacle_cfg_stunnel(dim=2):
     a, b, c = 20, 1, 90
     if dim == 2:
         centers = [[5., 6.], [-5., -6.]]  # old 2D behavior
-    elif dim==5:
-        centers=[[5,6,0,0,0], [-5,-6,0,0,0]]
+    #elif dim==5:
+        #centers=[[5,6,0,0,0], [-5,-6,0,0,0]]
     else:
         centers = [[5., 6.] + [5.] * (dim - 2), [-5., -6.] + [-5.] * (dim - 2)]
 
@@ -306,21 +306,8 @@ def obstacle_cost_stunnel(xt, beta=1.0, threshold=20.):
     cost = (c1 + c2).reshape(*Bs)
     return cost
 
+
 def obstacle_cost_stunnel_mog(xt, mult_const=1000., scale_x=2.0, scale_y=8.0):
-    centers = torch.as_tensor(obstacle_cfg_stunnel(xt.shape[-1])[3],
-                              dtype=xt.dtype, device=xt.device)
-
-    scale = torch.full_like(centers, scale_x)
-    scale[:, 1] = scale_y
-
-    diff = xt.unsqueeze(-2) - centers
-    d2 = ((diff / scale) ** 2).sum(dim=-1)
-
-    amp = mult_const / (2.0 * math.pi * scale_x * scale_y)
-    return amp * torch.exp(-0.5 * d2).sum(dim=-1)
-
-
-def obstacle_cost_stunnel_mog_first(xt, mult_const=1000., scale_x=2.0, scale_y=8.0):
     shape_batch, D = xt.shape[:-1], xt.shape[-1]
 
     _, _, _, centers = obstacle_cfg_stunnel(D)

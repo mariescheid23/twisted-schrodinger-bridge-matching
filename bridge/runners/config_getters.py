@@ -208,13 +208,40 @@ def _split_train_test_rows(x, train_n, test_n, seed):
     )
 
 def get_train_and_test_datasets(args):
-    dataset_tag = getattr(args.dataset, DATASET)
+    #dataset_tag = getattr(args.dataset, DATASET)
 
     load_data = args.dataset.load_data
     data_dir = hydra.utils.to_absolute_path(args.paths.data_dir_name)
 
+    # To support different tags 0 and 1 
+    dataset_tag = getattr(args.dataset, DATASET, None)
+    dataset_tag_0 = getattr(args.dataset, "data_name_0", dataset_tag)
+    dataset_tag_1 = getattr(args.dataset, "data_name_1", dataset_tag)
+
+    if dataset_tag_0 in [DATASET_GAUSSIAN, DATASET_GMM] and dataset_tag_1 in [DATASET_GAUSSIAN, DATASET_GMM]:
+        Distr0 = Gaussian if dataset_tag_0 == DATASET_GAUSSIAN else GaussianMixture
+        Distr1 = Gaussian if dataset_tag_1 == DATASET_GAUSSIAN else GaussianMixture
+
+        shape_x = (args.dim,)
+
+        generator = torch.Generator()
+        generator.manual_seed(args.seed)
+        p0 = Distr0(args.dataset.mu_0, args.dataset.var_0, device="cpu", generator=generator)
+
+        generator = torch.Generator()
+        generator.manual_seed(args.seed + 1)
+        p1 = Distr1(args.dataset.mu_1, args.dataset.var_1, device="cpu", generator=generator)
+        x0 = p0(args.dataset.dataset_size + args.dataset.test_dataset_size)
+        init_ds = TensorDataset(x0[:args.dataset.dataset_size])
+        test_init_ds = TensorDataset(x0[args.dataset.dataset_size:])
+
+        x1 = p1(args.dataset.dataset_size + args.dataset.test_dataset_size)
+        final_ds = TensorDataset(x1[:args.dataset.dataset_size])
+        test_final_ds = TensorDataset(x1[args.dataset.dataset_size:])
+
+
     # GAUSSIAN/GAUSSIAN MIXTURE DATASET
-    if dataset_tag in [DATASET_GAUSSIAN, DATASET_GMM]:
+    elif dataset_tag in [DATASET_GAUSSIAN, DATASET_GMM]:
         Distr = Gaussian if dataset_tag == DATASET_GAUSSIAN else GaussianMixture
 
         shape_x = (args.dim,)

@@ -32,6 +32,76 @@ def apply_pca_2d(x, mean, components):
     components=components.to(device=x.device, dtype=x.dtype)
     return (x-mean)@components.t()
 
+def plot_conditional_bridge_kl_first(ts, kl_t, save_dir, name="conditional_bridge_kl"):
+    """
+    Simple plot for the KL curve returned by compute_conditional_bridge_kl.
+    """
+    os.makedirs(save_dir, exist_ok=True)
+
+    ts = ts.detach().cpu()
+    kl_t = kl_t.detach().cpu()
+
+    plt.figure(figsize=(4, 3))
+    plt.plot(ts, kl_t)
+    plt.xlabel("t")
+    plt.ylabel("KL(Q_BB || Q^psi")
+    plt.yscale("log")
+    plt.grid(alpha=0.3)
+
+    path = os.path.join(save_dir, name + ".png")
+    plt.tight_layout()
+    plt.savefig(path, dpi=200)
+    plt.close()
+
+    return path
+
+def plot_conditional_bridge_kl(ts, kl_bs, mean_err_bs, var_err_bs, save_dir, name="conditional_bridge_kl"):
+    os.makedirs(save_dir, exist_ok=True)
+
+    fig, axs = plt.subplots(1, 3, figsize=(10, 3))
+
+    plot_mean_std_curve(axs[0], ts, kl_bs, "KL", log=True)
+    axs[0].set_ylabel(r"$KL(Q^{BB} || Q^\psi)$")
+
+    plot_mean_std_curve(axs[1], ts, mean_err_bs, "mean error", log=True)
+    axs[1].set_ylabel("mean error")
+
+    plot_mean_std_curve(axs[2], ts, var_err_bs, "var error", log=True)
+    axs[2].set_ylabel("var error")
+
+    for ax in axs:
+        ax.set_xlabel("t")
+        ax.set_yscale("log")
+        ax.grid(alpha=0.3)
+        ax.legend()
+
+    path = os.path.join(save_dir, name + ".png")
+    plt.tight_layout()
+    plt.savefig(path, dpi=200)
+    plt.close()
+
+    return path
+
+
+def plot_mean_std_curve(ax, ts, values_bs, label, log=False):
+    ts = ts.detach().cpu()
+    values_bs = values_bs.detach().cpu()
+
+    mean = values_bs.mean(dim=0)
+    std = values_bs.std(dim=0)
+
+    lower = mean - std
+    upper = mean + std
+
+    if log:
+        lower = lower.clamp_min(1e-12)
+        upper = upper.clamp_min(1e-12)
+
+    line = ax.plot(ts, mean, label=label)[0]
+    ax.fill_between(ts, lower, upper, alpha=0.25, color=line.get_color())
+
+
+
 def get_fig_axes(ncol, nrow=1, ax_length_in=2.0, lim_x_up=None, lim_x_down=None, lim_y_up=None, lim_y_down=None):
     figsize = (ncol * ax_length_in, nrow * ax_length_in)
     fig = plt.figure(figsize=figsize)
@@ -385,21 +455,21 @@ class Plotter(object):
             qc = self.args.quad_cost
             is_zero_potential = is_zero_potential or (float(qc.attr) == 0.0 and float(qc.ent) == 0.0 and float(qc.cgst) == 0.0)
 
-        if is_zero_potential:
-            gpath = vi_results["gpath"]
+        #if is_zero_potential:
+            #gpath = vi_results["gpath"]
 
-            x0 = gpath.mean.x0.squeeze(0)
-            x1 = gpath.mean.x1.squeeze(0)
+            #x0 = gpath.mean.x0.squeeze(0)
+            #x1 = gpath.mean.x1.squeeze(0)
 
-            eps = 1e-4
-            ts_kl = torch.linspace(eps, gpath.t_final - eps, 200, device=x0.device)
+            #eps = 1e-3
+            #ts_kl = torch.linspace(eps, gpath.t_final - eps, 200, device=x0.device)
 
-            kl_t, kl_bs = compute_conditional_bridge_kl(x0=x0,x1=x1, gpath=gpath, ts=ts_kl, )
+            #kl_t, kl_bs , mean_err, var_err = compute_conditional_bridge_kl(x0=x0,x1=x1, gpath=gpath, ts=ts_kl, )
 
-            plot_conditional_bridge_kl(ts=ts_kl, kl_t=kl_t, save_dir=im_dir,
-                name=f"conditional_bridge_forward_kl_batch_{index_batch + 1}",)
+            #plot_conditional_bridge_kl(ts=ts_kl, kl_t=kl_t, save_dir=im_dir,
+            #    name=f"conditional_bridge_forward_kl_batch_{index_batch + 1}",)
 
-            vi_results["conditional_bridge_forward_kl"] = kl_t.mean().item()
+            #vi_results["conditional_bridge_forward_kl"] = kl_t.mean().item()
 
 
 class AllTimeStateCostPlotter(Plotter):

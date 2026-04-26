@@ -239,7 +239,7 @@ class EndPointGaussianPath(torch.nn.Module):
 
         --> zs: (B, N, S, dim)
         """
-        assert fb in ['f', 'b']
+        assert fb in ['f', 'b','both']
         B, N, D = zt.shape
         assert s.shape[:2] == (B, N) and t.shape == (B, N)
         S = s.shape[2]
@@ -433,7 +433,7 @@ def fit(ccfg, gpath, fb, loss_fn, cost_name, discrete_cfg=None, first_it=False, 
     """
     V: xt: (*, T, D), t: (T,), gpath --> (*, T)
     """
-    assert fb in ['f', 'b']
+    assert fb in ['f', 'b','both']
 
     results = {"name": cost_name}
     results["init_mean"] = gpath.mean_ctl_pts.cpu()
@@ -452,17 +452,32 @@ def fit(ccfg, gpath, fb, loss_fn, cost_name, discrete_cfg=None, first_it=False, 
         optim.zero_grad()
 
         t = torch.linspace(2 * eps, gpath.t_final - 2 * eps, T, device=device)
-        xt, ut = gpath(t, N, fb)
-        assert xt.shape == ut.shape == (B, N, T, D)
+        if fb == "both":
+            xt_f, ut_f = gpath(t, N, "f")
+            xt_b, ut_b = gpath(t, N, "b")
 
-        if discrete_cfg is not None:
-            s = discrete_cfg['cost_times']
-            K = discrete_cfg['num_cost_times']
-            xs, _ = gpath(s, N, fb)
-            assert xs.shape == (B, N, K, D)
-            loss = loss_fn(s, xs, ut)
+            if discrete_cfg is not None:
+                s = discrete_cfg['cost_times']
+                K = discrete_cfg['num_cost_times']
+                xs_f, _ = gpath(s, N, "f")
+                xs_b, _ = gpath(s, N, "b")
+                assert xs_f.shape == xs_b.shape == (B, N, K, D)
+                loss = 0.5 * loss_fn(s, xs_f, ut_f) + 0.5 * loss_fn(s, xs_b, ut_b)
+            else:
+                loss = 0.5 * loss_fn(t, xt_f, ut_f) + 0.5 * loss_fn(t, xt_b, ut_b)
+
         else:
-            loss = loss_fn(t, xt, ut)
+            xt, ut = gpath(t, N, fb)
+            assert xt.shape == ut.shape == (B, N, T, D)
+
+            if discrete_cfg is not None:
+                s = discrete_cfg['cost_times']
+                K = discrete_cfg['num_cost_times']
+                xs, _ = gpath(s, N, fb)
+                assert xs.shape == (B, N, K, D)
+                loss = loss_fn(s, xs, ut)
+            else:
+                loss = loss_fn(t, xt, ut)
 
         loss.backward()
         optim.step()

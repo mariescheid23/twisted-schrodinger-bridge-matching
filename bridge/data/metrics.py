@@ -189,11 +189,6 @@ def compute_conditional_bridge_kl(x0, x1, gpath, ts, sigma=None, T=None, eps=1e-
     Forward KL: KL(Q_BB(. | x0, x1) || Q_psi(. | x0, x1))
     """
     device = x0.device
-    dtype = x0.dtype
-
-    #ts = ts.to(device=device, dtype=dtype)
-    #x1 = x1.to(device=device, dtype=dtype)
-
     B, D = x0.shape
     S = ts.shape[0]
 
@@ -217,35 +212,15 @@ def compute_conditional_bridge_kl(x0, x1, gpath, ts, sigma=None, T=None, eps=1e-
 
     mean_err = (mean_est - mean_bb).square().sum(dim=-1)  # (B, S)
 
-    # KL(N_bb || N_psi), with scalar covariance at each time.
+    # KL(N_bb || N_psi), with scalar variance at each time.
     var_est=var_est.squeeze(-1)
     var_bb=var_bb.squeeze(-1)
     kl_bs = 0.5 * ( D * torch.log(var_est / var_bb)+ D * var_bb / var_est+ mean_err / var_est- D)
 
     kl_t = kl_bs.mean(dim=0)
 
-    return kl_t, kl_bs
+    mean_err_bs = (mean_est - mean_bb).square().mean(dim=-1)       # (B, S)
+    var_err_bs = (var_est - var_bb).square().squeeze(-1)           # (B, S)
 
 
-def plot_conditional_bridge_kl(ts, kl_t, save_dir, name="conditional_bridge_kl"):
-    """
-    Simple plot for the KL curve returned by compute_conditional_bridge_kl.
-    """
-    os.makedirs(save_dir, exist_ok=True)
-
-    ts = ts.detach().cpu()
-    kl_t = kl_t.detach().cpu()
-
-    plt.figure(figsize=(4, 3))
-    plt.plot(ts, kl_t)
-    plt.xlabel("t")
-    plt.ylabel("KL(Q_BB || Q^psi")
-    plt.yscale("log")
-    plt.grid(alpha=0.3)
-
-    path = os.path.join(save_dir, name + ".png")
-    plt.tight_layout()
-    plt.savefig(path, dpi=200)
-    plt.close()
-
-    return path
+    return kl_t, kl_bs, mean_err_bs, var_err_bs

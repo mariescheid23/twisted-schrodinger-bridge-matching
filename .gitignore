@@ -129,6 +129,7 @@ dmypy.json
 .pyre/
 
 experiments/
+experiments2/
 experiments_OLD/
 
 .idea/

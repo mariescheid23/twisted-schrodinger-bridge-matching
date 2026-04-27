@@ -104,7 +104,7 @@ def get_state_cost(args):
             t_final=args.T,
             h=args.traj_net.h,
             beta=args.traj_net.beta,
-            weight=args.traj_net.weight,
+            amp=args.traj_net.weight,
             device=args.device,
             data_path=(
                 hydra.utils.to_absolute_path(args.traj_net.data_path)

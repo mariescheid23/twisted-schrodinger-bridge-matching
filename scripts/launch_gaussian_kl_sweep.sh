@@ -3,37 +3,46 @@ set -euo pipefail
 
 # Launch paired TSBM/GSBM sweeps for the artificial gaussian_generalized_kl setting.
 #
-# Current default is a state-gap reduction probe. Completed attr=1,
-# kernel_std=1, ent=1 runs showed TSBM is cheaper in control cost but still
-# pays too much state cost at the final checkpoint. This sweep keeps entropy
-# on, lowers attraction, and smooths the KL snapshot kernel so TSBM's control
-# advantage has a better chance to win on final total cost.
+# Current default is a visually valid KL probe close to the attr=5 classic
+# runs. Very low attr / large kernel_std can make TSBM look better in scalar
+# cost while the VI bridge no longer reaches target snapshots. This sweep keeps
+# attr fixed near the meaningful target-following regime, varies entropy and
+# kernel_std conservatively, and can run TSBM with a GSBM warmstart.
 #
 # Examples:
 #   scripts/launch_gaussian_kl_sweep.sh
-#   GPUS=0,1,2 JOBS_PER_GPU=2 ATTRS=0.25,0.5 KERNEL_STDS=1.0,1.5 ENTS=1.0 ./scripts/launch_gaussian_kl_sweep.sh
-#   DRY_RUN=1 ATTRS=0.5 KERNEL_STDS=1.5 ENTS=1.0 ./scripts/launch_gaussian_kl_sweep.sh
-#   DIM=50 ATTRS=0.5 KERNEL_STDS=1.5 ENTS=1.0 NUM_S_PER_T_VALUES=64 ./scripts/launch_gaussian_kl_sweep.sh
+#   GPUS=0,1,2 JOBS_PER_GPU=2 KERNEL_STDS=0.5,0.7 ENTS=0,0.05,0.1 TSBM_WARMSTARTS=0,500 ./scripts/launch_gaussian_kl_sweep.sh
+#   DRY_RUN=1 ATTRS=5 KERNEL_STDS=0.7 ENTS=0 TSBM_WARMSTARTS=500 ./scripts/launch_gaussian_kl_sweep.sh
+#   DIM=50 ATTRS=5 KERNEL_STDS=0.7 ENTS=0 NUM_S_PER_T_VALUES=16 TSBM_WARMSTARTS=500 ./scripts/launch_gaussian_kl_sweep.sh
+#   METHODS=tsbm ATTRS=5 KERNEL_STDS=0.7 ENTS=0 TSBM_WARMSTARTS=500 TSBM_FINETUNE_EPOCHS=0,50,100,250,500 ./scripts/launch_gaussian_kl_sweep.sh
+#
+# Note: with the current trainer, GSBM warmstart for TSBM is only shape-safe
+# with num_s_per_t=1. Warmstarted TSBM commands therefore use
+# TSBM_WARMSTART_NUM_S_PER_T, default 1, while non-warmstarted TSBM and GSBM
+# use NUM_S_PER_T_VALUES.
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$ROOT_DIR"
 
 SETTING="${SETTING:-gaussian_generalized_kl}"
 DIM="${DIM:-2}"
-OUT_ROOT="${OUT_ROOT:-experiments/gaussian_generalized_kl/sweep_dim${DIM}_state_gap_probe}"
+OUT_ROOT="${OUT_ROOT:-experiments/gaussian_generalized_kl/sweep_dim${DIM}_attr5_warmstart_probe}"
 
 GPUS="${GPUS:-0,1,2}"
 JOBS_PER_GPU="${JOBS_PER_GPU:-1}"
 
 METHODS="${METHODS:-tsbm,gsbm}"
-ATTRS="${ATTRS:-0.25,0.5,0.75}"
-KERNEL_STDS="${KERNEL_STDS:-1.0,1.5}"
-ENTS="${ENTS:-0.5,1.0}"
-NUM_S_PER_T_VALUES="${NUM_S_PER_T_VALUES:-64}"
+ATTRS="${ATTRS:-5}"
+KERNEL_STDS="${KERNEL_STDS:-0.5,0.7}"
+ENTS="${ENTS:-0,0.05,0.1}"
+NUM_S_PER_T_VALUES="${NUM_S_PER_T_VALUES:-16}"
+TSBM_WARMSTARTS="${TSBM_WARMSTARTS:-0,500}"
+TSBM_WARMSTART_NUM_S_PER_T="${TSBM_WARMSTART_NUM_S_PER_T:-1}"
+TSBM_FINETUNE_EPOCHS="${TSBM_FINETUNE_EPOCHS:-}"
 
 NUM_EPOCHS="${NUM_EPOCHS:-2500}"
 BIDIR="${BIDIR:-null}"
-EXTRA_OVERRIDES="${EXTRA_OVERRIDES:-kl_div.include_constants=True}"
+EXTRA_OVERRIDES="${EXTRA_OVERRIDES:-kl_div.include_constants=False spline.nitr_first_it=1500 spline.nitr=500}"
 
 DRY_RUN="${DRY_RUN:-0}"
 SKIP_EXISTING="${SKIP_EXISTING:-1}"
@@ -44,6 +53,12 @@ IFS=',' read -r -a ATTR_LIST <<< "$ATTRS"
 IFS=',' read -r -a KERNEL_STD_LIST <<< "$KERNEL_STDS"
 IFS=',' read -r -a ENT_LIST <<< "$ENTS"
 IFS=',' read -r -a NUM_S_PER_T_LIST <<< "$NUM_S_PER_T_VALUES"
+IFS=',' read -r -a TSBM_WARMSTART_LIST <<< "$TSBM_WARMSTARTS"
+if [[ -n "$TSBM_FINETUNE_EPOCHS" ]]; then
+  IFS=',' read -r -a TSBM_FINETUNE_EPOCH_LIST <<< "$TSBM_FINETUNE_EPOCHS"
+else
+  TSBM_FINETUNE_EPOCH_LIST=("")
+fi
 
 if [[ "${#GPU_LIST[@]}" -eq 0 ]]; then
   echo "No GPUs configured. Set GPUS=0,1,2 or similar." >&2
@@ -151,22 +166,45 @@ launch_one() {
   local kernel_std="$3"
   local ent="$4"
   local num_s_per_t="$5"
+  local warmstart="$6"
+  local finetune_epochs="${7:-}"
+  local effective_num_s_per_t="$num_s_per_t"
+  local total_epochs="$NUM_EPOCHS"
+
+  if [[ "$method" == "tsbm" && "$warmstart" != "0" ]]; then
+    effective_num_s_per_t="$TSBM_WARMSTART_NUM_S_PER_T"
+  fi
+
+  if [[ "$method" == "tsbm" && "$warmstart" != "0" && -n "$finetune_epochs" ]]; then
+    total_epochs=$(( warmstart + finetune_epochs ))
+  fi
 
   local gpu="${GPU_LIST[$gpu_cursor]}"
   gpu_cursor=$(( (gpu_cursor + 1) % ${#GPU_LIST[@]} ))
 
-  local attr_tag kernel_tag ent_tag ns_tag out_dir log_file
+  local attr_tag kernel_tag ent_tag ns_tag warm_tag finetune_tag out_dir log_file
   local dim_tag
   attr_tag="$(compact_float "$attr")"
   kernel_tag="$(compact_float "$kernel_std")"
   ent_tag="$(compact_float "$ent")"
-  ns_tag="$(compact_float "$num_s_per_t")"
+  ns_tag="$(compact_float "$effective_num_s_per_t")"
+  warm_tag="$(compact_float "$warmstart")"
+  finetune_tag="$(compact_float "$finetune_epochs")"
   dim_tag="$(compact_float "$DIM")"
 
-  out_dir="${OUT_ROOT}/${method}_dim${dim_tag}_attr${attr_tag}_ks${kernel_tag}_ent${ent_tag}_ns${ns_tag}"
-  log_file="${MASTER_LOG_DIR}/${method}_dim${dim_tag}_attr${attr_tag}_ks${kernel_tag}_ent${ent_tag}_ns${ns_tag}.log"
+  if [[ "$method" == "tsbm" ]]; then
+    out_dir="${OUT_ROOT}/${method}_dim${dim_tag}_attr${attr_tag}_ks${kernel_tag}_ent${ent_tag}_ns${ns_tag}_warm${warm_tag}"
+    log_file="${MASTER_LOG_DIR}/${method}_dim${dim_tag}_attr${attr_tag}_ks${kernel_tag}_ent${ent_tag}_ns${ns_tag}_warm${warm_tag}.log"
+    if [[ -n "$finetune_epochs" ]]; then
+      out_dir="${out_dir}_ft${finetune_tag}"
+      log_file="${MASTER_LOG_DIR}/${method}_dim${dim_tag}_attr${attr_tag}_ks${kernel_tag}_ent${ent_tag}_ns${ns_tag}_warm${warm_tag}_ft${finetune_tag}.log"
+    fi
+  else
+    out_dir="${OUT_ROOT}/${method}_dim${dim_tag}_attr${attr_tag}_ks${kernel_tag}_ent${ent_tag}_ns${ns_tag}"
+    log_file="${MASTER_LOG_DIR}/${method}_dim${dim_tag}_attr${attr_tag}_ks${kernel_tag}_ent${ent_tag}_ns${ns_tag}.log"
+  fi
 
-  if [[ "$SKIP_EXISTING" == "1" && -f "${out_dir}/.hydra/config.yaml" ]]; then
+  if [[ "$SKIP_EXISTING" == "1" && -f "${out_dir}/test_logs/version_0/metrics.csv" ]]; then
     echo "skip existing: ${out_dir}"
     return
   fi
@@ -192,8 +230,9 @@ launch_one() {
     "kl_div.attr=${attr}"
     "kl_div.kernel_std=${kernel_std}"
     "kl_div.ent=${ent}"
-    "num_s_per_t=${num_s_per_t}"
-    "num_epochs=${NUM_EPOCHS}"
+    "num_s_per_t=${effective_num_s_per_t}"
+    "num_epochs_gsbm_pretraining=${warmstart}"
+    "num_epochs=${total_epochs}"
     "hydra.run.dir=${out_dir}"
   )
   cmd+=("${DIM_OVERRIDES[@]}")
@@ -227,6 +266,12 @@ echo "logs: ${MASTER_LOG_DIR}"
 echo "gpus: ${GPUS}; jobs_per_gpu: ${JOBS_PER_GPU}; max_jobs: ${MAX_JOBS}"
 echo "methods: ${METHODS}"
 echo "dim: ${DIM}"
+echo "tsbm_warmstarts: ${TSBM_WARMSTARTS}"
+echo "tsbm_warmstart_num_s_per_t: ${TSBM_WARMSTART_NUM_S_PER_T}"
+if [[ -n "$TSBM_FINETUNE_EPOCHS" ]]; then
+  echo "tsbm_finetune_epochs: ${TSBM_FINETUNE_EPOCHS}"
+  echo "tsbm total epochs with warmstart = warmstart + finetune_epochs"
+fi
 
 build_dim_overrides
 
@@ -235,7 +280,19 @@ for attr in "${ATTR_LIST[@]}"; do
     for ent in "${ENT_LIST[@]}"; do
       for num_s_per_t in "${NUM_S_PER_T_LIST[@]}"; do
         for method in "${METHOD_LIST[@]}"; do
-          launch_one "$method" "$attr" "$kernel_std" "$ent" "$num_s_per_t"
+          if [[ "$method" == "tsbm" ]]; then
+            for warmstart in "${TSBM_WARMSTART_LIST[@]}"; do
+              if [[ "$warmstart" != "0" && -n "$TSBM_FINETUNE_EPOCHS" ]]; then
+                for finetune_epochs in "${TSBM_FINETUNE_EPOCH_LIST[@]}"; do
+                  launch_one "$method" "$attr" "$kernel_std" "$ent" "$num_s_per_t" "$warmstart" "$finetune_epochs"
+                done
+              else
+                launch_one "$method" "$attr" "$kernel_std" "$ent" "$num_s_per_t" "$warmstart"
+              fi
+            done
+          else
+            launch_one "$method" "$attr" "$kernel_std" "$ent" "$num_s_per_t" "0"
+          fi
         done
       done
     done
@@ -247,11 +304,15 @@ if [[ "$DRY_RUN" == "1" ]]; then
   exit 0
 fi
 
-for pid in "${pids[@]:-}"; do
-  if ! wait "$pid"; then
-    status=1
-  fi
-done
+if [[ "${#pids[@]}" -eq 0 ]]; then
+  echo "no experiments launched"
+else
+  for pid in "${pids[@]}"; do
+    if ! wait "$pid"; then
+      status=1
+    fi
+  done
+fi
 
 if [[ "$status" -eq 0 ]]; then
   echo "all experiments completed"

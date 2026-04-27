@@ -129,10 +129,10 @@ class TSBM:
             self.pretrain_epochs = int(_cfg_get(self.bidir_cfg, "pretrain_epochs", max(1, self.num_epochs // 10)))
             self.finetune_epochs = int(_cfg_get(self.bidir_cfg, "finetune_epochs", self.num_epochs))
 
-            self.pretrain_cache_refresh_stride = int(
-                _cfg_get(self.bidir_cfg, "pretrain_cache_refresh_stride", self.pretrain_epochs))
-            self.finetune_cache_refresh_stride = int(
-                _cfg_get(self.bidir_cfg, "finetune_cache_refresh_stride", 1))
+            self.pretrain_refresh_every = int(
+                _cfg_get(self.bidir_cfg, "pretrain_refresh_every", self.pretrain_epochs))
+            self.finetune_refresh_every = int(
+                _cfg_get(self.bidir_cfg, "finetune_refresh_every", 1))
 
             self.pretrain_lr = float(_cfg_get(self.bidir_cfg, "pretrain_lr", self.args.sbm_lr))
             self.finetune_lr = float(_cfg_get(self.bidir_cfg, "finetune_lr", self.args.sbm_lr))
@@ -280,6 +280,7 @@ class TSBM:
 
         if self.use_bidir:
             assert self.checkpoint_pass in ["pretraining", "finetuning"]
+            self.bidir_cache_was_built = True
 
             if self.checkpoint_pass == "pretraining":
                 assert self.args.checkpoint_pretraining is not None
@@ -539,8 +540,7 @@ class TSBM:
         self.save_dls_dict["final"] = self.save_test_final_dl
 
         self.cache_dl = {"f": None, "b": None}
-        self.bidir_cache_was_built = False
-        self.cache_init_dl = None
+        self.bidir_cache_was_built = getattr(self, "bidir_cache_was_built", False)
         self.cache_init_dl = None
 
     def get_sample_net(self, fb):
@@ -569,8 +569,10 @@ class TSBM:
         - else: initializes the control points by sampling from the previous learned SDE at the mean control times
         Then, applies the variational optimization to build the cache dataloader (this stage is skipped in DSBM).
         """
-
-        sample_direction, _ = self.compute_prev_it(forward_or_backward, n)
+        if self.use_bidir and training_stage == "finetuning":
+            sample_direction = "b" if forward_or_backward == "f" else "f"
+        else:
+            sample_direction, _ = self.compute_prev_it(forward_or_backward, n)
         sample_net = self.get_sample_net(sample_direction)
         control_point_times = self.get_control_point_times(sample_direction)
         # control times are always given in increasing order
@@ -613,7 +615,7 @@ class TSBM:
                 x0 = next(self.cache_init_dl)[0]
                 x1 = next(self.cache_final_dl)[0]
                 B = x0.shape[0]
-                if first_it:
+                if first_it or training_stage=="pretraining":
                     # Linear interpolant to initialize the control points
                     control_point_times_ = control_point_times.view(1, self.N_mean, 1)
                     coeff0 = 1. - control_point_times_ / self.T
@@ -721,18 +723,16 @@ class TSBM:
             f"Bidirectional IMF iteration: {n}/{self.n_imf}, stage: {training_stage}" )
 
         self.set_seed(
-            seed=self.compute_current_step(step - 1, n)
-            * self.accelerator.num_processes
-            + self.accelerator.process_index)
+            seed=self.compute_current_step(step - 1, n) * self.accelerator.num_processes + self.accelerator.process_index)
 
         self.accelerate("f")
 
         if training_stage == "pretraining":
             num_epochs = self.pretrain_epochs
-            cache_refresh_stride = self.pretrain_cache_refresh_stride
+            cache_refresh_stride = self.pretrain_refresh_every
         else:
             num_epochs = self.finetune_epochs
-            cache_refresh_stride = self.finetune_cache_refresh_stride
+            cache_refresh_stride = self.finetune_refresh_every
 
         num_iter = max(1, (self.len_ds * num_epochs) // self.batch_size)
         refresh_every = max(1, (self.len_ds * cache_refresh_stride) // self.batch_size)
@@ -770,10 +770,7 @@ class TSBM:
                 self.cv_net["b"].train()
 
             self.set_seed(
-                seed=self.compute_current_step(i, n)
-                * self.accelerator.num_processes
-                + self.accelerator.process_index
-            )
+                seed=self.compute_current_step(i, n) * self.accelerator.num_processes + self.accelerator.process_index )
 
             if training_stage == "pretraining":
                 loss, metrics = self.get_balanced_train_loss(training_stage=training_stage,
@@ -815,7 +812,7 @@ class TSBM:
                     "training_stage": training_stage,
                     "imf_iter": n,
                     "grad_norm": total_norm,})
-                self.logger.log_metrics(metrics, step=i)
+                self.logger.log_metrics(metrics, step=self.compute_current_step(i, n))
 
             bar_iter.set_description(
                 f"{training_stage} loss={loss:.2f}"
@@ -826,15 +823,15 @@ class TSBM:
 
             self.i, self.n, self.fb = i, n, training_stage
 
-            if i != num_iter and i % self.stride_ckpt == 0:
-                self.save_ckpt(i, n, training_stage)
+            if i != num_iter:
+                self.save_step(i, n, training_stage, num_iter=num_iter)
 
-        self.save_ckpt(num_iter, n, training_stage)
+        self.save_step(num_iter, n, training_stage, num_iter=num_iter)
 
         self.step = 1
         self.clear()
 
-    def get_train_continuous_times(self, fb, t_input=None):
+    def get_train_continuous_times(self, fb, t_input=None, batch_size=None):
         """ Sampling time method designed for continuous-time state cost functions.
         If s is not None, s.dtype=float.
 
@@ -849,7 +846,7 @@ class TSBM:
         """
         # 1. sampling t
         if t_input is None:
-            batch_size = self.batch_size
+            batch_size = self.batch_size if batch_size is None else batch_size
             u = torch.rand((1, 1), device=self.device)
             i = torch.arange(batch_size, device=self.device).view(batch_size, 1) / batch_size
             t = torch.remainder(u + i, 1.0)
@@ -883,7 +880,7 @@ class TSBM:
             s = None
         return t, s
 
-    def get_train_discrete_times(self, fb, t_input=None):
+    def get_train_discrete_times(self, fb, t_input=None, batch_size=None):
         """Sampling time method designed for discrete-time state cost functions.
         If s is not None, s.dtype=long.
         If cv_s_times is not None, cv_s_times.dtype=float.
@@ -906,7 +903,7 @@ class TSBM:
         assert self.disc_cost_times is not None
         # 1. sampling t
         if t_input is None:
-            batch_size = self.batch_size
+            batch_size = self.batch_size if batch_size is None else batch_size
             u = torch.rand((1, 1), device=self.device)
             i = torch.arange(batch_size, device=self.device).view(batch_size, 1) / batch_size
             t = torch.remainder(u + i, 1.0)
@@ -1100,8 +1097,17 @@ class TSBM:
     def save_current_ckpt(self):
         self.save_ckpt(self.i, self.n, self.fb)
 
-    def save_step(self, i, n, fb):
-        if i == self.num_iter:
+    def save_step(self, i, n, fb, num_iter=None):
+        end_iter = self.num_iter if num_iter is None else num_iter
+
+        if self.use_bidir and fb in ["pretraining", "finetuning"]:
+            if i == end_iter or i % self.stride_ckpt == 0:
+                self.save_ckpt(i, n, fb)
+            if i == end_iter or i % self.stride == 0:
+                self.plot_and_test_bidir_step(i, n, fb)
+            return
+
+        if i == end_iter:
             self.save_ckpt(i, n, fb)
             self.plot_and_test_step(i, n, fb)
         elif i % self.stride == 0:
@@ -1158,6 +1164,24 @@ class TSBM:
             self.save_logger.log_metrics(test_metrics, step=self.compute_current_step(i, n))
         return test_metrics
 
+    def plot_and_test_bidir_step(self, i, n, training_stage):
+        self.set_seed(seed=0 + self.accelerator.process_index)
+        print(f'Saving and plotting bidirectional {training_stage}...')
+
+        stage_tag = "pr" if training_stage == "pretraining" else "ft"
+
+        all_metrics = {}
+        for fb in ["f", "b"]:
+            test_metrics = self.plotter(i, n, fb, name_i=f"{stage_tag}_{i}")
+            test_metrics["training_stage"] = training_stage
+            all_metrics[fb] = test_metrics
+
+            if self.accelerator.is_main_process:
+                self.save_logger.log_metrics(test_metrics, step=self.compute_current_step(i, n))
+
+        print(f'Saving and plotting bidirectional {training_stage}: DONE !')
+        return all_metrics
+
     def get_train_loss(self, batch, t, forward_or_backward, sample_direction, first_it,
                        s=None,
                        cv_s_times=None,
@@ -1172,27 +1196,32 @@ class TSBM:
 
         if training_stage == "pretraining":
             batch = next(self.cache_dl["f"])
-            batch_f = batch
-            batch_b = batch
+            B = batch["x0"].shape[0]
+            assert B % 2 == 0
+            b = B // 2
+
+            batch_f = {k: v[:b] for k, v in batch.items()}
+            batch_b = {k: v[b:] for k, v in batch.items()}
         else:
             batch_f = next(self.cache_dl["f"])
             batch_b = next(self.cache_dl["b"])
+            b = batch_f["x0"].shape[0]
 
         if self.args.cost_name in DISC_STATE_COSTS:
-            t_f, s_f, cv_s_times_f, coeff_cv_s_f = self.get_train_discrete_times("f")
-            t_b, s_b, cv_s_times_b, coeff_cv_s_b = self.get_train_discrete_times("b")
+            t_f, s_f, cv_s_times_f, coeff_cv_s_f = self.get_train_discrete_times("f", batch_size=batch_f["x0"].shape[0])
+            t_b, s_b, cv_s_times_b, coeff_cv_s_b = self.get_train_discrete_times("b", batch_size=batch_b["x0"].shape[0])
         else:
-            t_f, s_f = self.get_train_continuous_times("f")
-            t_b, s_b = self.get_train_continuous_times("b")
+            t_f, s_f = self.get_train_continuous_times("f", batch_size=batch_f["x0"].shape[0])
+            t_b, s_b = self.get_train_continuous_times("b", batch_size=batch_b["x0"].shape[0])
             cv_s_times_f = cv_s_times_b = None
             coeff_cv_s_f = coeff_cv_s_b = None
 
         ratio_iter = (
             min(i / self.max_iter_annealing, self.max_ratio_annealing)
-            if self.use_target_annealing and n == 1
+            if self.use_target_annealing and training_stage == "pretraining"
             else 1.0)
 
-        force_gsbm = training_stage == "pretraining" and self.vi_loss == "gsbm"
+        force_gsbm = False
 
         loss_f, var_f, target_var_f = self.get_train_loss(batch_f, t_f,"f","b",first_it,s=s_f,cv_s_times=cv_s_times_f,coeff_cv_s=coeff_cv_s_f, ratio_iter=ratio_iter, force_gsbm=force_gsbm, )
 
@@ -1678,17 +1707,24 @@ class TSBM_Spline(TSBM):
         target += target_boundary
 
         pred = self.score_forward(fb, z_t, t)
-        if vi_loss == 'ours':
-            # expand pred to B*S
+
+        # During GSBM warmstart of TSBM, force_gsbm=True makes the target
+        # GSBM-shaped: (B, *shape_x), not (B*S, *shape_x). In that phase we should
+        # also keep the prediction GSBM-shaped and compute zero target variance.
+        if vi_loss == 'ours' and not force_gsbm:
             minus_ones = (-1,) * len(self.shape_x)
             pred = pred.unsqueeze(1).expand(-1, S, *minus_ones).reshape(B * S, *self.shape_x)
+            effective_S = S
+        else:
+            effective_S = 1
+
         assert target.shape == pred.shape
 
         # Compute IMF loss
         sq_errors = (pred - target) ** 2
 
-        # Compute the target variance term along s: 0 in the case of GSBM
-        target = target.reshape(B, S, *self.shape_x)
+        # Compute the target variance term along s: 0 in the case of GSBM/warmstart
+        target = target.reshape(B, effective_S, *self.shape_x)
         target_var = target ** 2 - (target.mean(dim=1, keepdim=True)) ** 2
 
         if return_sq_errors:
@@ -1702,7 +1738,7 @@ class TSBM_Spline(TSBM):
             return imf_loss, imf_loss_var, target_var.mean().detach()
 
 
-    def sample_eval_markovian_times(self, batch_size, fb, num_s_per_t):
+    def sample_eval_markovian_times(self, batch_size, fb, num_s_per_t, t_input=None, u_s_input=None):
         """
         Evaluation sampler for the raw TSBM Markovian objective
 
@@ -1715,19 +1751,26 @@ class TSBM_Spline(TSBM):
             b: t ~ Unif(0,T), k uniformly among cost times y_times[k] < t
         """
         tiny = torch.finfo(torch.float32).eps
-        t = self.T * torch.rand((batch_size, 1), device=self.device).clamp(tiny, 1.0 - tiny)
+
+        if t_input is None:
+            t = self.T * torch.rand((batch_size, 1), device=self.device).clamp(tiny, 1.0 - tiny)
+        else:
+            t = t_input.to(self.device)
+            assert t.shape == (batch_size, 1)
+
+        if u_s_input is None:
+            u = torch.rand((batch_size, num_s_per_t, 1), device=self.device).clamp(tiny, 1.0 - tiny)
+        else:
+            u = u_s_input.to(self.device)
+            assert u.shape == (batch_size, num_s_per_t, 1)
 
         if self.args.cost_name not in DISC_STATE_COSTS:
-            u = torch.rand((batch_size, num_s_per_t, 1), device=self.device).clamp(tiny, 1.0 - tiny)
             t_ = t.view(batch_size, 1, 1)
             if fb == "f":
                 s = t_ + (self.T - t_) * u
             elif fb == "b":
                 s = t_ * u
             return t, s
-
-        # if we have discrete time
-        u = torch.rand((batch_size, num_s_per_t, 1), device=self.device)
 
         if fb == "f":
             min_idx = torch.searchsorted(self.disc_cost_times, t, right=True)
@@ -1750,7 +1793,7 @@ class TSBM_Spline(TSBM):
 
         return t, s
 
-    def estimate_tsbm_markovian_loss_no_cv(self, fb, num_batches=200, num_s_per_t=64):
+    def estimate_tsbm_markovian_loss_no_cv(self, fb, num_batches=200, num_s_per_t=64, reference_cache_dl=None, eval_seed=0):
         """
         TSBM Markovian projection loss evaluated at the learned v^theta
 
@@ -1763,11 +1806,21 @@ class TSBM_Spline(TSBM):
         """
         assert fb in ["f", "b"]
 
+        old_rng_state = torch.random.get_rng_state()
+        old_cuda_rng_state = None
+        if torch.cuda.is_available():
+            old_cuda_rng_state = torch.cuda.get_rng_state_all()
+
+        self.set_seed(eval_seed)
+
         net = self.net if self.use_bidir else self.net[fb]
         was_training = net.training
         net.eval()
 
-        cache_dl = self.cache_dl[fb] if isinstance(self.cache_dl, dict) else self.cache_dl
+        if reference_cache_dl is None:
+            cache_dl = self.cache_dl[fb] if isinstance(self.cache_dl, dict) else self.cache_dl
+        else:
+            cache_dl = reference_cache_dl[fb] if isinstance(reference_cache_dl, dict) else reference_cache_dl
 
         sample_direction = "b" if fb == "f" else "f"
         control_point_times = self.get_control_point_times(sample_direction)
@@ -1844,24 +1897,27 @@ class TSBM_Spline(TSBM):
 
             normalized_mse = torch.stack(mse_losses).mean()
             normalized_target_var = torch.stack(target_vars).mean()
-            normalized_markov = torch.stack(better_markov_losses).mean()
+            normalized_excess = torch.stack(better_markov_losses).mean()
 
             # we multiply by T to get our actual theoretical loss
             actual_mse = self.T * normalized_mse
             actual_target_var = self.T * normalized_target_var
-            actual_markov = self.T * normalized_markov
+            actual_excess = self.T * normalized_excess
 
             return {
                 f"tsbm_markovian_loss_raw_{fb}": actual_mse,
                 f"tsbm_markovian_target_var_{fb}": actual_target_var,
-                f"tsbm_markovian_better_loss_{fb}": actual_markov,
+                f"tsbm_markovian_loss_diff_{fb}": actual_excess
             }
-
 
         finally:
             self.langevin.method = old_method
             if was_training:
                 net.train()
+            torch.random.set_rng_state(old_rng_state)
+            if old_cuda_rng_state is not None:
+                torch.cuda.set_rng_state_all(old_cuda_rng_state)
+
 
     def compute_corrective_cv_term(self, x0, x1, t, z_s, s_times, mask_s, gpath, fb):
         """

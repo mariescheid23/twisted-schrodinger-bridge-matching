@@ -7,31 +7,39 @@ dim: 2
 dataset:
   load_data: False
   data_name: gaussian
-  mu_0: [-7, 0]
-  mu_1: [7, 0]
+  mu_0: [-11, -11]
+  mu_1: [11, 11]
   var_0: 0.2
-  var_1: 0.2
+  var_1: 0.5
   dataset_size: 8192
   test_dataset_size: 2048
 
 traj_net:
-  weight: 0.2
-  h: 0.75
-  beta: 5.0
-  y_times: [0.5, 1.0, 1.5]
+  weight: 50
+  h: 1.25
+  beta: 2.0
+  y_times: [0.65, 1.60]
   y_cfg:
     setting: default
-    y_types: [gaussian, gaussian, gaussian]
-    y_centers: [[-4, 2], [0, 0], [4, -2]]
-    y_vars: [0.3, 0.3, 0.3]
-    y_nbs: [200, 200, 200]
+    y_types: [gmm, gaussian]
+    y_centers:
+      - [[-6, 7], [-4, 5]]
+      - [8, 1]
+    y_vars: [0.5, 0.5]
+    y_nbs: [50, 10]
     seed: ${seed}
   include_endpoints: false
   max_points_per_time: null
-  obs_chunk_size: 4096
+  obs_chunk_size: 512
 
 max_t_cost: 1.0
 min_t_cost: 0.0
 
 plot:
-  lim: 10
+  projection: first2
+  lim_x_up: 15
+  lim_x_down: -15
+  lim_y_up: 10
+  lim_y_down: -10
+
+

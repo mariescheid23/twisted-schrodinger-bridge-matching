@@ -233,7 +233,7 @@ class Plotter(object):
             x1 = self.imf.final_ds.tensors[0]
             self.plot_pca = fit_pca_2d(torch.cat([x0, x1], dim=0))
 
-    def __call__(self, i, n, fb):
+    def __call__(self, i, n, fb, name_i=None):
         out = {}
         self.step = self.imf.compute_current_step(i, n)
 
@@ -255,7 +255,8 @@ class Plotter(object):
 
         # Save trajectory plot
         if self.imf.accelerator.is_main_process:
-            self.plot_sequence_joint(x_tot[:, :self.plot_npar], ts, x_target[:self.plot_npar], i, n, fb)
+            plot_i = i if name_i is None else name_i
+            self.plot_sequence_joint(x_tot[:, :self.plot_npar], ts, x_target[:self.plot_npar], plot_i, n, fb)
 
         torch.cuda.empty_cache()
         return out
@@ -534,6 +535,21 @@ class AllTimeStateCostPlotter(Plotter):
                 rec.set_clip_box(ax.bbox)
                 rec.set_facecolor("darkgray")
                 rec.set_edgecolor(None)
+
+        elif self.cost_name == "traj_net":
+            colors = get_colors(self.V.K, start=0.2, end=0.8, cmap="cool")
+            for i, (t, y) in enumerate(zip(self.V.y_times, self.V.y_list)):
+                label = f"TrajNet obs: t={t.item():.2f}" if give_label else None
+                plot_2D_scatter(
+                    ax,
+                    y,
+                    color=colors[i],
+                    marker="*",
+                    label=label,
+                    s=25,
+                    alpha=0.5,
+                    pca=None,)
+
 
     def compute_path_metrics(self, all_x, all_pred, ts):
         """

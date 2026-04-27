@@ -23,7 +23,7 @@ log_epoch_stride: 20       # every ... training epochs, log the training loss
 
 ## Test setting (to compute metrics)
 test_batch_size: 512 # 1024
-test_epoch_stride: 200     # every ... training epochs, plot particles & compute test metrics
+test_epoch_stride: 100     # every ... training epochs, plot particles & compute test metrics
 test_num_steps: 200        # nb of timesteps used at eval simulation (take it large)
 log_num_times: 200         # nb of timesteps to be saved for test loss computation (>1 and <= test_num_steps+1) (take it large)
 
@@ -110,12 +110,12 @@ optimizer_checkpoint_pretraining: null
 optimizer_checkpoint_finetuning: null
 
 bidir:
-  pretrain_epochs: 2250
-  finetune_epochs: 500
+  pretrain_epochs: 2500
+  finetune_epochs: 1000
   pretrain_lr: ${sbm_lr}
-  finetune_lr: 1e-5
+  finetune_lr: 5e-5
   pretrain_cv_lr: ${cv_lr}
-  finetune_cv_lr: 1e-5
-  pretrain_cache_refresh_stride: 1125
-  finetune_cache_refresh_stride: 25
+  finetune_cv_lr: 5e-5
+  pretrain_refresh_every: 1125
+  finetune_refresh_every: 25
   finetune_start_direction: f

@@ -306,6 +306,33 @@ def obstacle_cost_stunnel(xt, beta=1.0, threshold=20.):
     cost = (c1 + c2).reshape(*Bs)
     return cost
 
+def obstacle_cost_stunnel_mog_try(xt,mult_const=1000.,scale_x=2.0, scale_y=8.0,scale_hidden=2.0,):
+    """
+    High-dimensional stunnel cost.
+
+    Exact match with the original 2D Gaussian-density stunnel when D == 2.
+    For D > 2, this keeps the same peak scale as the 2D cost and adds
+    Gaussian localization in the hidden coordinates.
+    """
+    shape_batch, D = xt.shape[:-1], xt.shape[-1]
+    assert D >= 2
+
+    _, _, _, centers = obstacle_cfg_stunnel(D)
+    centers = torch.as_tensor(centers, dtype=xt.dtype, device=xt.device)
+
+    scales = torch.full((D,), scale_hidden, dtype=xt.dtype, device=xt.device)
+    scales[0] = scale_x
+    scales[1] = scale_y
+
+    amp = mult_const / (2.0 * math.pi * scale_x * scale_y)
+
+    cost = xt.new_zeros(shape_batch)
+
+    for center in centers:
+        sq_dist = ((xt - center) / scales).square().sum(dim=-1)
+        cost = cost + torch.exp(-0.5 * sq_dist)
+
+    return amp * cost
 
 def obstacle_cost_stunnel_mog(xt, mult_const=1000., scale_x=2.0, scale_y=8.0):
     shape_batch, D = xt.shape[:-1], xt.shape[-1]
@@ -319,19 +346,32 @@ def obstacle_cost_stunnel_mog(xt, mult_const=1000., scale_x=2.0, scale_y=8.0):
     if D > 1:
         scale[:, 1] = scale_y
 
-    xt = xt.unsqueeze(-2).expand(*((-1,) * len(shape_batch)), n_components, -1)
+    #xt = xt.unsqueeze(-2).expand(*((-1,) * len(shape_batch)), n_components, -1)
 
-    diff = xt - centers
-    sq_dist = ((diff / scale) ** 2).sum(dim=-1)
+    #diff = xt - centers
+    #sq_dist = ((diff / scale) ** 2).sum(dim=-1)
 
     # Exact old 2D shape; RMS-like distance in higher dimension.
-    energy = 0.5 * sq_dist
+    #energy = 0.5 * sq_dist
 
     # Keep the old 2D Gaussian peak scale.
     amp = mult_const / (2.0 * math.pi * scale_x * scale_y)
     #amp = mult_const / ((2.0 * math.pi) ** (D / 2) * scale_x ** (D - 1) * scale_y)
 
-    return amp * torch.exp(-energy).sum(dim=-1)
+    # New
+    cost = xt.new_zeros(shape_batch)
+    # Lower-memory version: avoid materializing ((xt - center) / scale)
+    # with shape (*batch, D) for each component.
+    for center, component_scale in zip(centers, scale):
+        sq_dist = xt.new_zeros(shape_batch)
+
+        for d in range(D):
+            diff_d = (xt[..., d] - center[d]) / component_scale[d]
+            sq_dist = sq_dist + diff_d.square()
+
+        cost = cost + torch.exp(-0.5 * sq_dist)
+
+    return amp * cost
 
 
 def obstacle_cost_vneck(xt):
@@ -351,7 +391,7 @@ def obstacle_cost_vneck(xt):
 
 # INTERACTION cost functions: BATCHED versions (Markovian projection)
 
-def batch_entropy_cost(xt, t, 
+def batch_entropy_cost_wrong(xt, t, 
 cond_sampler, S, stabilize=True):
     """
     Args:
@@ -395,6 +435,72 @@ cond_sampler, S, stabilize=True):
     assert not torch.isnan(log_pt).any()
     assert log_pt.shape == (BS,)
     return log_pt
+
+def batch_entropy_cost(xt, t, cond_sampler, S, stabilize=True):
+    """
+    Entropy cost for Markovian projection training.
+
+    Supports:
+    - xt: (B*S, D), t: (B*S,)      for TSBM sampled cost times
+    - xt: (B, D),   t: (B,)        for GSBM-style training
+    - xt: (..., T, D), t: (T,)     if the same T times are shared across leading dims
+
+    Returns shape xt.shape[:-1].
+    """
+    D = xt.shape[-1]
+    out_shape = xt.shape[:-1]
+    x_flat = xt.reshape(-1, D)
+
+    if t.ndim == 1 and xt.ndim >= 3 and t.numel() == xt.shape[-2]:
+        # xt is (..., T, D), t is (T,): repeat the T times for every leading sample.
+        num_leading = x_flat.shape[0] // t.numel()
+        t_flat = t.view(1, -1).expand(num_leading, -1).reshape(-1)
+    else:
+        t_flat = t.reshape(-1)
+
+    if t_flat.numel() != x_flat.shape[0]:
+        raise ValueError(
+            f"batch_entropy_cost got incompatible shapes: "
+            f"xt.shape={tuple(xt.shape)}, t.shape={tuple(t.shape)}. "
+            f"After flattening: {x_flat.shape[0]} states but {t_flat.numel()} times."
+        )
+
+    mean_t = cond_sampler.mean(t_flat).detach()
+    gamma_t = cond_sampler.gamma(t_flat).detach()
+
+    B = mean_t.shape[0]
+    M = x_flat.shape[0]
+
+    if mean_t.shape != (B, M, D):
+        raise ValueError(
+            f"cond_sampler.mean(t) returned {tuple(mean_t.shape)}, expected {(B, M, D)}. "
+            f"xt.shape={tuple(xt.shape)}, t.shape={tuple(t.shape)}."
+        )
+    if gamma_t.shape != (B, M, 1):
+        raise ValueError(
+            f"cond_sampler.gamma(t) returned {tuple(gamma_t.shape)}, expected {(B, M, 1)}. "
+            f"xt.shape={tuple(xt.shape)}, t.shape={tuple(t.shape)}."
+        )
+
+    normals = Normal(
+        mean_t,
+        gamma_t.expand(-1, -1, D),
+    )
+    indep_normals = Independent(normals, 1)
+
+    x_eval = x_flat.unsqueeze(0).expand(B, -1, -1)
+    log_pt_01 = indep_normals.log_prob(x_eval)
+
+    if stabilize:
+        log_pt = torch.logsumexp(log_pt_01 - math.log(B), dim=0)
+    else:
+        log_pt = log_pt_01.exp().mean(dim=0).log()
+
+    assert not torch.isnan(log_pt).any()
+    assert log_pt.shape == (M,)
+
+    return log_pt.reshape(out_shape)
+
 
 
 def batch_congestion_cost(xt, t, cond_sampler, S):
@@ -668,30 +774,69 @@ class KLStateCost(torch.nn.Module):
         return out
 
     def attraction_cost(self, xt, t):
-        if xt.ndim == 2:
-            t = t.reshape(-1).long().to(xt.device)
-            if t.numel() == 1 and xt.shape[0] > 1:
-                t = t.expand(xt.shape[0])
+        """
+        Accepted shapes:
+        1. xt: (N, D), t: scalar / (1,) / (N,)
+           Many particles evaluated at one or several discrete snapshot indexes.
 
-            out = torch.zeros(xt.shape[0], device=xt.device, dtype=xt.dtype)
+        2. xt: (..., K_eval, D), t: (K_eval,)
+           A tensor with an explicit cost-time axis in the second-to-last dimension.
+           Each xt[..., j, :] is evaluated against snapshot index t[j].
+
+        Ambiguous calls like xt=(B, S, D), t=scalar are rejected. If I want many
+        samples at one cost time I should flatten first: xt.reshape(B*S, D), t.expand(B*S).
+        """
+        if xt.shape[-1] != self.dim:
+            raise ValueError(f"Expected xt.shape[-1] == dim={self.dim}, got xt.shape={tuple(xt.shape)}.")
+
+        t = torch.as_tensor(t, device=xt.device).reshape(-1).long()
+
+        # Case 1: many particles, no explicit time axis.
+        if xt.ndim == 2:
+            n = xt.shape[0]
+
+            if t.numel() == 1:
+                t = t.expand(n)
+            elif t.numel() != n:
+                raise ValueError("For xt with shape (N, D), t must be scalar, length 1, " f"or length N. Got xt.shape={tuple(xt.shape)}, t.shape={tuple(t.shape)}." )
+
+            if torch.any((t < 0) | (t >= self.K)):
+                raise ValueError(f"Discrete KL snapshot indexes must be in [0, {self.K - 1}].")
+
+            out = torch.zeros(n, device=xt.device, dtype=xt.dtype)
             for k in torch.unique(t).detach().cpu().tolist():
                 idx = t == int(k)
                 out[idx] = self._neg_log_mu(xt[idx], self.y_list[int(k)])
             return out
 
-        T, D = xt.shape[-2:]
+        # Case 2: explicit cost-time axis.
+        if xt.ndim < 3:
+            raise ValueError( f"Expected xt to have shape (N, D) or (..., K_eval, D), got {tuple(xt.shape)}." )
 
-        t = t.reshape(-1).long().to(xt.device)
+        K_eval, D = xt.shape[-2:]
+        if D != self.dim:
+            raise ValueError(f"Expected last dimension D={self.dim}, got xt.shape={tuple(xt.shape)}." )
+
+        if t.numel() != K_eval:
+            raise ValueError(
+                "For xt with shape (..., K_eval, D), t must have length K_eval. "
+                f"Got xt.shape={tuple(xt.shape)}, K_eval={K_eval}, t.shape={tuple(t.shape)}. "
+                "If this is many samples at one cost time, flatten xt to (N, D)."
+            )
+
+        if torch.any((t < 0) | (t >= self.K)):
+            raise ValueError(f"Discrete KL snapshot indexes must be in [0, {self.K - 1}].")
 
         out = torch.zeros(xt.shape[:-1], device=xt.device, dtype=xt.dtype)
         batch_shape = xt.shape[:-2]
 
-        for j in range(T):
+        for j in range(K_eval):
             k = int(t[j].item())
             xj = xt[..., j, :].reshape(-1, self.dim)
             out[..., j] = self._neg_log_mu(xj, self.y_list[k]).reshape(batch_shape)
 
         return out
+
 
     def forward(self, xt, t, cond_sampler=None, imf_train=False):
         V = self.attr * self.attraction_cost(xt, t)
@@ -700,21 +845,26 @@ class KLStateCost(torch.nn.Module):
 
         if imf_train:
             if self.ent > 0:
-                V = V + self.ent * batch_entropy_cost( xt, cost_times, cond_sampler, self.num_s_per_t)
+                V = V + self.ent * batch_entropy_cost(xt, cost_times, cond_sampler, self.num_s_per_t)
             elif self.cgst > 0:
-                V = V + self.cgst * batch_congestion_cost(xt, cost_times, cond_sampler, self.num_s_per_t )
+                V = V + self.cgst * batch_congestion_cost(xt, cost_times, cond_sampler, self.num_s_per_t)
         else:
             if self.ent > 0:
                 V = V + self.ent * entropy_cost(xt, cost_times, cond_sampler)
             elif self.cgst > 0:
                 V = V + self.cgst * congestion_cost(xt)
 
+        if V.shape != xt.shape[:-1]:
+            raise RuntimeError(
+                f"KLStateCost returned shape {tuple(V.shape)}, expected {tuple(xt.shape[:-1])}.")
+
         return V
+
 
 class TrajNetPotential(torch.nn.Module):
     def __init__(self, dim, t_final, h=0.1, beta=1, device=None, data_path=None, obs_list=None, 
                  y_cfg=None, y_times=None, obs_keys=None, include_endpoints=True, 
-                 max_points_per_time=None, obs_chunk_size=1024, seed=0, amp=1,):
+                 max_points_per_time=None, obs_chunk_size=512, seed=0, amp=1,):
 
         super().__init__()
         self.dim = int(dim)
@@ -785,19 +935,24 @@ class TrajNetPotential(torch.nn.Module):
             raw_list.append(y)
 
         return raw_list
-
+    
     def density_potential(self, x):
         shape = x.shape[:-1]
         x_flat = x.reshape(-1, self.dim)
 
         obs = self.density_obs.to(device=x_flat.device, dtype=x_flat.dtype)
 
-        r = F.softplus(torch.cdist(x_flat, obs).pow(2) - self.density_reg_h ** 2)
-        weights = torch.softmax(-self.beta * r, dim=1)
-        U = (weights * r).sum(dim=1)
+        out_chunks = []
+        chunk_size = self.obs_chunk_size
 
-        return U.reshape(shape)
+        for x_chunk in x_flat.split(chunk_size, dim=0):
+            r = F.softplus(torch.cdist(x_chunk, obs).pow(2) - self.density_reg_h ** 2)
+            weights = torch.softmax(-self.beta * r, dim=1)
+            U = (weights * r).sum(dim=1)
+            out_chunks.append(U)
+
+        return torch.cat(out_chunks, dim=0).reshape(shape)
+
     
     def forward(self, xt, t, cond_sampler=None, imf_train=False):
         return self.amp * self.density_potential(xt)
-

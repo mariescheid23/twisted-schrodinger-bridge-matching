@@ -130,7 +130,10 @@ dmypy.json
 
 experiments/
 experiments2/
+experiments3/ 
 experiments_OLD/
+
+scripts/
 
 .idea/
 

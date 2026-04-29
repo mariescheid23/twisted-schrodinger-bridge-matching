@@ -63,8 +63,8 @@ def get_state_cost(args):
                                cgst=args.quad_cost.cgst,
                                num_s_per_t=args.num_s_per_t
                                )
-        V.max_t_cost = args.T
-        V.min_t_cost = 0.
+        V.max_t_cost = args.max_t_cost
+        V.min_t_cost = args.min_t_cost
     elif state_cost_tag in [GMM, STUNNEL, VNECK, DRUNKEN_SPIDER]:
         V = CrowdNavStateCost(cost_name=state_cost_tag,
                               obs=args.crowd_navig_cost.obs,

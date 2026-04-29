@@ -118,10 +118,11 @@ def compute_gaussian_kl_metric(sample_means, sample_vars, true_means, true_vars,
     T, D = sample_means.shape
     assert true_means.shape == (T, D)
     assert sample_vars.shape == true_vars.shape == (T, D)
-    res = 0.5 * torch.log(true_vars.prod(dim=-1) / sample_vars.prod(dim=-1))
-    res += 0.5 * (sample_vars / true_vars).sum(dim=-1)
-    res += 0.5 * ((true_means - true_vars) ** 2 / true_vars).sum(dim=-1)
+    res = 0.5 * torch.log(sample_vars.prod(dim=-1) / true_vars.prod(dim=-1))
+    res += 0.5 * (true_vars / sample_vars).sum(dim=-1)
+    res += 0.5 * ((true_means - sample_means) ** 2 / sample_vars).sum(dim=-1)
     res -= 0.5 * D
+
 
     metrics = dict()
     metrics["gaussian_kl_mean"] = res.mean().item()

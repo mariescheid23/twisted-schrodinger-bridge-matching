@@ -182,6 +182,7 @@ class Plotter(object):
         self.N = self.imf.test_N
         self.T = self.args.T
         self.sigma = self.args.sigma
+        self.plot_trajectories = self.args.plot.get("plot_trajectories", True)
 
         if self.imf.accelerator.is_main_process:
             os.makedirs(im_dir, exist_ok=True)
@@ -254,7 +255,7 @@ class Plotter(object):
         out.update(boundary_metrics)
 
         # Save trajectory plot
-        if self.imf.accelerator.is_main_process:
+        if self.imf.accelerator.is_main_process and self.plot_trajectories:
             plot_i = i if name_i is None else name_i
             self.plot_sequence_joint(x_tot[:, :self.plot_npar], ts, x_target[:self.plot_npar], plot_i, n, fb)
 
@@ -484,7 +485,9 @@ class AllTimeStateCostPlotter(Plotter):
 
     def plot_state_cost(self, ax, give_label=True, zorder=0):
         if self.cost_name == "gmm":
-            centers, radius = obstacle_cfg_gmm()
+            centers = obstacle_cfg_gmm(self.args.dim)
+            radius = 1.5
+
             for c in centers:
                 circle = Circle(xy=np.array(c[:2]), radius=radius, zorder=zorder)
 
@@ -597,10 +600,11 @@ class GaussianSBPlotter(SparseTimeStateCostPlotter):
         self.langevin = Twisted_BM(self.T, self.sigma, (self.args.dim,), self.args.loss_param, self.args.device)
 
         # plotting the ground truth
-        print('Plotting ground truth...')
-        # self.plot_ground_truth('f')
-        # self.plot_ground_truth('b')
-        print('Plotting ground truth: DONE')
+        if self.plot_trajectories:
+            print('Plotting ground truth...')
+            self.plot_ground_truth('f')
+            self.plot_ground_truth('b')
+            print('Plotting ground truth: DONE')
 
     def compute_path_metrics(self, all_x, all_pred, ts):
         """

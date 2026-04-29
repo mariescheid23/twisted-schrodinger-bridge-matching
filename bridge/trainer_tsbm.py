@@ -51,10 +51,6 @@ class TSBM:
     def __init__(self, init_ds, final_ds, test_init_ds, test_final_ds, shape_x, args, accelerator=None):
         self.accelerator = accelerator
         self.device = self.accelerator.device
-        self.last_reciprocal_loss = {
-            "f": torch.tensor(0.0, device=self.device),
-            "b": torch.tensor(0.0, device=self.device),
-        }
 
         self.args = args
 
@@ -650,8 +646,6 @@ class TSBM:
                     self.prev_gamma_xs = {}
                 self.prev_gamma_xs[forward_or_backward] = cond_output["gamma_xs"].detach().cpu().clone()
 
-        reciprocal_losses = [out_["reciprocal_loss"] for out_ in cond_outputs if "reciprocal_loss" in out_]
-
         kl_outputs = [out_ for out_ in cond_outputs if "kl_bs" in out_]
 
         if len(kl_outputs) > 0 and self.accelerator.is_main_process:
@@ -666,12 +660,6 @@ class TSBM:
 
             plot_conditional_bridge_kl(ts=ts_kl,kl_bs=kl_bs,mean_err_bs=mean_err_bs,
                                        var_err_bs=var_err_bs,save_dir=im_dir,name="conditional_bridge_forward_kl_all_batches",)
-
-
-        if reciprocal_losses:
-            self.last_reciprocal_loss[forward_or_backward] = torch.stack(reciprocal_losses).mean().to(self.device)
-        else:
-            self.last_reciprocal_loss[forward_or_backward] = torch.tensor(0.0, device=self.device)
 
         cache_ds = self.get_conditional_dataset(cond_outputs)
         cache_dl = self.build_dataloader(cache_ds, self.batch_size)
@@ -1046,8 +1034,6 @@ class TSBM:
                                                                      coeff_cv_s=coeff_cv_s,
                                                                      ratio_iter=ratio_iter,
                                                                      force_gsbm=force_gsbm)
-            reciprocal_loss = self.last_reciprocal_loss[forward_or_backward].detach()
-            total_loss = imf_loss.detach() + reciprocal_loss
 
             self.accelerator.backward(imf_loss)
 
@@ -1063,8 +1049,6 @@ class TSBM:
                 metrics = {'fb': forward_or_backward,
                            'imf_iter': n,
                            'imf_loss': imf_loss,
-                           'reciprocal_loss': reciprocal_loss,
-                           'total_loss': total_loss.detach(),
                            'imf_loss_var': imf_loss_var,
                            'target_var': target_var,
                            'grad_norm': total_norm}
@@ -1568,16 +1552,14 @@ class TSBM_Spline(TSBM):
             vi_results = gpath_lib.fit(ccfg=self.args.spline,gpath=gpath,fb=vi_fb,
                 loss_fn=loss_fn,cost_name=self.args.cost_name,discrete_cfg=self.discrete_cfg,
                 first_it=first_it,eps=self.eps, verbose=True,)
-
-
-        reciprocal_loss = float(vi_results["losses"][-1])        
+  
         # Save the plots in 2D
         self.plotter.plot_gpath_2d(vi_results, n, fb, index_batch)
 
         # Build output
         xt = gpath.mean.xt.detach().cpu().clone()
         ys = gpath.gamma.xt.detach().cpu().clone()
-        output = {'mean_xt': xt, 'gamma_xs': ys, 'reciprocal_loss': torch.tensor(reciprocal_loss)}
+        output = {'mean_xt': xt, 'gamma_xs': ys}
 
         is_zero_potential = self.args.cost_name == "zero"
         if self.args.cost_name == "quadratic":
@@ -1722,6 +1704,24 @@ class TSBM_Spline(TSBM):
 
         # Compute IMF loss
         sq_errors = (pred - target) ** 2
+
+        # Outside [min_t_cost, max_t_cost], use the GSBM Markovian target:
+        if self.vi_loss == 'ours' and not force_gsbm:
+            target_gsbm = self.langevin.get_train_target_from_cond_sampler(x0, x1, z_t, t, fb, gpath, z_s=None, s=None, s_times=None, mask_s=None, z_cv_s=None, cv_s_times=None, coeff_cv_s=None, cv_net=None, ratio_iter=ratio_iter, force_gsbm=True, )
+
+            pred_gsbm = self.score_forward(fb, z_t, t)
+            sq_errors_gsbm = (pred_gsbm - target_gsbm) ** 2
+
+            minus_ones = (-1,) * len(self.shape_x)
+            sq_errors_gsbm = sq_errors_gsbm.unsqueeze(1).expand(-1, S, *minus_ones).reshape(B * S, *self.shape_x)
+            target_gsbm = target_gsbm.unsqueeze(1).expand(-1, S, *minus_ones).reshape(B * S, *self.shape_x)
+
+            mask_tsbm = ((t / self.T) >= self.V.min_t_cost) & ((t / self.T) <= self.V.max_t_cost)
+            mask_tsbm = mask_tsbm.to(sq_errors.dtype)
+            mask_tsbm = mask_tsbm.unsqueeze(1).expand(-1, S, -1).reshape(B * S, 1)
+
+            sq_errors = mask_tsbm * sq_errors + (1. - mask_tsbm) * sq_errors_gsbm
+            target = mask_tsbm * target + (1. - mask_tsbm) * target_gsbm
 
         # Compute the target variance term along s: 0 in the case of GSBM/warmstart
         target = target.reshape(B, effective_S, *self.shape_x)

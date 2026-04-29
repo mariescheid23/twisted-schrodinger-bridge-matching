@@ -23,7 +23,7 @@ log_epoch_stride: 20       # every ... training epochs, log the training loss
 
 ## Test setting (to compute metrics)
 test_batch_size: 512 # 1024
-test_epoch_stride: 100     # every ... training epochs, plot particles & compute test metrics
+test_epoch_stride: 200     # every ... training epochs, plot particles & compute test metrics
 test_num_steps: 200        # nb of timesteps used at eval simulation (take it large)
 log_num_times: 200         # nb of timesteps to be saved for test loss computation (>1 and <= test_num_steps+1) (take it large)
 
@@ -45,7 +45,7 @@ start_from_checkpoint: False
 # if start_from_checkpoint=True, options below are active
 
 checkpoint_it: 1    # IMF iteration where to resume (>=1 and >= outer_iters)
-checkpoint_pass: b  # b or f: training direction to start with
+checkpoint_pass: f  # b or f: training direction to start with
 checkpoint_iter: 1  # SGD iteration to resume (>=1 and <= inner_iters)
 checkpoint_f: ${checkpoint_dir}/
 checkpoint_cv_f: ${checkpoint_dir}/
@@ -65,20 +65,20 @@ eps_test: 1e-4  # threshold for time boundaries
 sigma: 2.0
 
 ## IMF setting
-outer_iters: 1 #10           # 1 outer iteration = (f,b) or (b,f)
-fb_sequence: [ 'b','f' ]
+outer_iters: 5 #10          # 1 outer iteration = (f,b) or (b,f)
+fb_sequence: [ 'f','b' ]
 first_coupling: ind       # independent initial coupling : no other option !
 
 ## Markovian projection setting
 train_num_steps: 100                # size of SDE discretization
-batch_size: 128                    # batch size of (t,xt)
+batch_size: 512                    # batch size of (t,xt)
 num_s_per_t: 16                     # batch size associated to cost times
 num_epochs: 2500                    # (order of magnitude for GSBM : 3000 epochs for dataset of size 2500 with dim = 2)
 sbm_lr: 3e-4                        # learning rate for velocity field
 loss_scale: False                   # apply DSBM loss rescaling : only active for DSBM
 # control variate for cost term : can be used with TSBM & DSBM (not GSBM)
 use_control_variate: True
-cv_lr: 1e-4
+cv_lr: 1e-3
 # shared embedding with f/b-specific output heads
 shared_fb_embedding: True
 # linear annealing for cost term
@@ -109,13 +109,13 @@ checkpoint_cv_finetuning: null
 optimizer_checkpoint_pretraining: null
 optimizer_checkpoint_finetuning: null
 
-bidir:
-  pretrain_epochs: 2500
-  finetune_epochs: 1000
-  pretrain_lr: ${sbm_lr}
-  finetune_lr: 5e-5
-  pretrain_cv_lr: ${cv_lr}
-  finetune_cv_lr: 5e-5
-  pretrain_refresh_every: 1125
-  finetune_refresh_every: 25
-  finetune_start_direction: f
+bidir: null
+  #pretrain_epochs: 2500
+  #finetune_epochs: 1000
+  #pretrain_lr: ${sbm_lr}
+  #finetune_lr: 5e-5
+  #pretrain_cv_lr: ${cv_lr}
+  #finetune_cv_lr: 5e-5
+  #pretrain_refresh_every: 1125
+  #finetune_refresh_every: 25
+  #finetune_start_direction: f

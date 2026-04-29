@@ -12,10 +12,10 @@ dataset:
   data_name: gmm
   mu_0: [[4., 0.], [0., 4.], [-4., 0.,], [0., -4.]]
   mu_1: [[16, 0], [11.31, 11.31], [0, 16,], [-11.31, 11.31], [-16, 0], [-11.31, -11.31], [0, -16], [11.31, -11.31]]
-  var_0: 1.0
-  var_1: 1.0
-  dataset_size: 8192
-  test_dataset_size: 2048
+  var_0: 0.5
+  var_1: 0.5
+  dataset_size: 2048 #8192
+  test_dataset_size: 1024 #2048
 
 # cost
 crowd_navig_cost:

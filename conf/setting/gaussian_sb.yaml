@@ -8,8 +8,8 @@ dim: 2
 dataset:
   load_data: False
   data_name: gaussian # only gaussian here
-  mu_0: [-7, 0]
-  mu_1: [7, 0]
+  mu_0: [-10, 0]
+  mu_1: [10, 0]
   #mu_0: [-7, -7, -7, -7, -7, -7, -7, -7, -7,0]
   #mu_1: [7, 7, 7, 7, 7, 7, 7, 7, 7,0]
   var_0: 0.2
@@ -24,7 +24,7 @@ quad_cost:
   cgst: 0.                      # congestion cost: fix to 0.
   compute_ground_truth: True
   y_times: [0.5]                # only 1 cost time (>0 and <T)
-  cost_std: 0.2
+  cost_std: 0.05
   y_cfg:
     setting: default
     y_types: [gaussian]          # only gaussian here
@@ -35,7 +35,7 @@ quad_cost:
 
 plot:
   plot_trajectories: True
-  lim_x_up: 10
-  lim_x_down: -10
+  lim_x_up: 15
+  lim_x_down: -15
   lim_y_up: 15
   lim_y_down: -5

@@ -9,8 +9,10 @@ dataset:
   load_data: False
   data_name_0: gaussian 
   data_name_1: gaussian
-  mu_0: [-7, 0] 
-  mu_1: [7, 0]
+  #mu_0: [-10, 0] 
+  #mu_1: [10, 0]
+  mu_0: [-10, -5]
+  mu_1: [10, 2.5]
   #mu_0: [-11., -11., -11., -11., -11., -11., -11., -11., -11., -11.,
        #-11., -11., -11., -11., -11., -11., -11., -11., -11., -11.,
        #-11., -11., -11., -11., -11., -11., -11., -11., -11., -11.,
@@ -21,8 +23,8 @@ dataset:
         #11., 11., 11., 11., 11., 11., 11., 11., 11., 11.,
         #11., 11., 11., 11., 11., 11., 11., 11., 11., 11.,
         #11., 11., 11., 11., 11., 11., 11., 11., 11., 11.]
-  var_0: 0.2
-  var_1: 0.5
+  var_0: 0.2 # 0.5
+  var_1: 0.2 # 0.5
   dataset_size: 2048 # 8192
   test_dataset_size: 1024
 
@@ -32,12 +34,12 @@ quad_cost:
   ent: 0.                                      # entropy cost
   cgst: 0.                                     # congestion cost
   compute_ground_truth: False                  # True only in the Gaussian SB setting
-  y_times: [0.33, 0.66]                        # cost times (>0 and <T)
-  cost_std: 0.2
+  y_times: [0.65, 1.60] # [0.33, 0.66]                        # cost times (>0 and <T)
+  cost_std: 0.05
   y_cfg:                                       # prior sample config
     setting: default
     y_types: [gaussian, gaussian]                    # gaussian,gmm
-    y_centers: [[-3.5,10], [3.5,-10]]     # centers of prior samples
+    y_centers: [[-3, 2.5], [5,-7.5]] # [[-5,10], [5,-10]]     # centers of prior samples
     #y_types: [gaussian,gaussian]
     #y_centers: [[0,0,0],[0,0,0] ]
     #y_centers:
@@ -49,8 +51,8 @@ quad_cost:
 
 plot:
   projection: first2
-  lim_x_up: 10
-  lim_x_down: -10
-  lim_y_up: 15
-  lim_y_down: -15
+  lim_x_up: 15
+  lim_x_down: -15
+  lim_y_up: 10 # 15
+  lim_y_down: -10 # -15
 

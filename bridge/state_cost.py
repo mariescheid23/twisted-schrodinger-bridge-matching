@@ -240,10 +240,9 @@ def obstacle_cfg_gmm(dim=2):
     if dim == 2:
         centers = base_centers
     else:
-        centers = [ [cx, cy] + [cx] * (dim - 2) for cx, cy in base_centers ]
+        centers = [[cx] * (dim - 1) + [cy] for cx, cy in base_centers]
 
     return centers
-
 
 
 #def obstacle_cfg_stunnel():
@@ -292,42 +291,57 @@ def obstacle_cost_gmm_old(xt):
     cost3 = F.softplus(100 * (radius - dist3), beta=1, threshold=20)
     return (cost1 + cost2 + cost3).reshape(*Bs)
 
-def obstacle_cost_gmm(
-    xt,
-    mult_const=1000.0,
-    scale_x=1.5,
-    scale_y=1.5,
-):
+def obstacle_cost_gmm( xt, mult_const=1000.0, scale_x=1.5,scale_y=1.5,   radius=1.5,sharpness=100.0,width_mult=1.0, ):
     shape_batch, D = xt.shape[:-1], xt.shape[-1]
 
     centers = obstacle_cfg_gmm(D)
     centers = torch.as_tensor(centers, dtype=xt.dtype, device=xt.device)
 
-    amp = mult_const / (2.0 * math.pi * scale_x * scale_y)
+    if D==2:
+        amp = mult_const / (2.0 * math.pi * scale_x * scale_y)
 
-    cost = xt.new_zeros(shape_batch)
+        cost = xt.new_zeros(shape_batch)
 
-    for center in centers:
-        if D == 1:
-            x_rms_sq = ((xt[..., 0] - center[0]) / scale_x).square()
-            sq_dist = x_rms_sq
-        else:
-            x_sq = xt.new_zeros(shape_batch)
-            for d in range(D):
-                if d == 1:
-                    continue
-                diff_d = (xt[..., d] - center[d]) / scale_x
-                x_sq = x_sq + diff_d.square()
+        for center in centers:
+            if D == 1:
+                sq_dist = ((xt[..., 0] - center[0]) / scale_x).square()
+            else:
+                x_sq = xt.new_zeros(shape_batch)
 
-            y_sq = ((xt[..., 1] - center[1]) / scale_y).square()
-            sq_dist = (x_sq + y_sq) / (D/2)
+                for d in range(D - 1):
+                    diff_d = (xt[..., d] - center[d]) / scale_x
+                    x_sq = x_sq + diff_d.square()
 
+                x_rms_sq = x_sq / (D - 1)
+                y_sq = ((xt[..., -1] - center[-1]) / scale_y).square()
+                sq_dist = x_rms_sq + y_sq
 
-        cost = cost + torch.exp(-0.5 * sq_dist)
+            cost = cost + torch.exp(-0.5 * sq_dist)
 
-    dim_scale = D 
-    return dim_scale * amp * cost
+        dim_scale = 2.0 * math.sqrt(D / 2.0)
+        return dim_scale * amp * cost
+    else:
+        amp = mult_const / (2.0 * math.pi * scale_x * scale_y)
 
+        sx = scale_x * width_mult
+        sy = scale_y * width_mult
+
+        cost = xt.new_zeros(shape_batch)
+
+        for center in centers:
+            diff = xt - center
+
+            scaled_sq = (diff[..., :D - 1] / sx).square().sum(dim=-1)
+            scaled_sq = scaled_sq + (diff[..., -1] / sy).square()
+
+            # D=2 recovers old 2D scaled Euclidean distance.
+            # D>2 uses RMS-normalized distance so repeated coordinates do not explode.
+            sq_dist = (2.0 / D) * scaled_sq
+
+            cost = cost + torch.exp(-0.5 * sq_dist)
+
+        # Keep old D=2 amplitude convention.
+        return 2.0 * amp * cost.reshape(*shape_batch)
 
 
 def obstacle_cost_stunnel(xt, beta=1.0, threshold=20.):
@@ -354,125 +368,99 @@ def obstacle_cost_stunnel(xt, beta=1.0, threshold=20.):
     cost = (c1 + c2).reshape(*Bs)
     return cost
 
-def obstacle_cost_stunnel_mog_old(xt, mult_const=1000., scale_x=2.0, scale_y=8.0):
+def obstacle_cost_stunnel_mog(xt, mult_const=1000., scale_x=2.0, scale_y=8.0,sharpness_2d=1.0,width_mult=1.0, ):
     shape_batch, D = xt.shape[:-1], xt.shape[-1]
 
     _, _, _, centers = obstacle_cfg_stunnel(D)
     centers = torch.as_tensor(centers, dtype=xt.dtype, device=xt.device)
 
-    n_components = centers.shape[0]
+    if D==2:
+        amp = mult_const / (2.0 * math.pi * scale_x * scale_y)
 
-    scale = torch.full_like(centers, scale_x)
-    if D > 1:
-        scale[:, 1] = scale_y
-    # Keep the old 2D Gaussian peak scale.
-    amp = mult_const / (2.0 * math.pi * scale_x * scale_y)
-    #amp = mult_const / ((2.0 * math.pi) ** (D / 2) * scale_x ** (D - 1) * scale_y)
+        cost = xt.new_zeros(shape_batch)
 
-    # New
-    cost = xt.new_zeros(shape_batch)
-    # Lower-memory version: avoid materializing ((xt - center) / scale)
-    # with shape (*batch, D) for each component.
-    for center, component_scale in zip(centers, scale):
-        sq_dist = xt.new_zeros(shape_batch)
+        for center in centers:
+            if D == 1:
+                x_rms_sq = ((xt[..., 0] - center[0]) / scale_x).square()
+                sq_dist = x_rms_sq
+            else:
+                # Treat dimensions other than y=dim 1 as repeated x-like coordinates.
+                # For D=2 this is exactly the old 2D cost.
+                x_sq = xt.new_zeros(shape_batch)
+                # final coordinate is the y-like coordinate
+                for d in range(D - 1):
+                    diff_d = (xt[..., d] - center[d]) / scale_x
+                    x_sq = x_sq + diff_d.square()
 
-        for d in range(D):
-            
-            diff_d = (xt[..., d] - center[d]) / component_scale[d]
-            sq_dist = sq_dist + diff_d.square()
+                x_rms_sq = x_sq / (D - 1)
+                y_sq = ((xt[..., -1] - center[-1]) / scale_y).square()
 
-        cost = cost + torch.exp(-0.5 * sq_dist)
+                sq_dist = x_rms_sq + y_sq
 
-    return amp * cost
+            cost = cost + torch.exp(-0.5 * sq_dist)
 
-def obstacle_cost_stunnel_mog(xt, mult_const=1000., scale_x=2.0, scale_y=8.0):
-    shape_batch, D = xt.shape[:-1], xt.shape[-1]
+        dim_scale = math.sqrt(D / 2.0)
+        return dim_scale * amp * cost
+    else: 
+        amp = mult_const / (2.0 * math.pi * scale_x * scale_y)
 
-    _, _, _, centers = obstacle_cfg_stunnel(D)
-    centers = torch.as_tensor(centers, dtype=xt.dtype, device=xt.device)
+        sx = scale_x * width_mult
+        sy = scale_y * width_mult
 
-    amp = mult_const / (2.0 * math.pi * scale_x * scale_y)
+        cost = xt.new_zeros(shape_batch)
 
-    cost = xt.new_zeros(shape_batch)
+        for center in centers:
+            diff = xt - center
 
-    for center in centers:
-        if D == 1:
-            x_rms_sq = ((xt[..., 0] - center[0]) / scale_x).square()
-            sq_dist = x_rms_sq
-        else:
-            # Treat dimensions other than y=dim 1 as repeated x-like coordinates.
-            # For D=2 this is exactly the old 2D cost.
-            x_sq = xt.new_zeros(shape_batch)
-            for d in range(D):
-                if d == 1:
-                    continue
-                diff_d = (xt[..., d] - center[d]) / scale_x
-                x_sq = x_sq + diff_d.square()
+            scaled_sq = (diff[..., :D - 1] / sx).square().sum(dim=-1)
+            scaled_sq = scaled_sq + (diff[..., -1] / sy).square()
 
-            x_rms_sq = x_sq / (D - 1)
-            y_sq = ((xt[..., 1] - center[1]) / scale_y).square()
-            sq_dist = x_rms_sq + y_sq
+            # D=2 recovers old 2D scaled Euclidean distance.
+            # D>2 uses RMS-normalized distance.
+            sq_dist = (2.0 / D) * scaled_sq
 
-        cost = cost + torch.exp(-0.5 * sq_dist)
+            cost = cost + torch.exp(-0.5 * sq_dist)
 
-    dim_scale = D / 2.0 # division by 2 to recover what we had in dim 2
-    return dim_scale * amp * cost
+        return amp * cost.reshape(*shape_batch)
 
 
-
-def obstacle_cost_vneck_old(xt):
-    """
-    xt: (*, 2) -> (*,)
-    """
-    c_sq, coef = obstacle_cfg_vneck()
-
-    #xt_sq = torch.square(xt)
-    #d = coef * xt_sq[..., 0] - xt_sq[..., 1]
-
-    #return F.softplus(-c_sq - d, beta=1, threshold=20)
-
-    #x_sq = xt[..., 0].square()
-    #transverse_sq = xt[..., 1:].square().mean(dim=-1)
-    #d= coef*x_sq - transverse_sq
-    #return F.softplus( - c_sq -d , beta=1, threshold=20)
-
-    c_sq, coef = obstacle_cfg_vneck()
-
-    x_sq = xt[..., 0].square()
-    transverse_sq = xt[..., 1:].square().mean(dim=-1)
-
-    return F.softplus(transverse_sq - coef * x_sq - c_sq, beta=1, threshold=20)
-    # return 15000 * (d < -c_sq)
-
-
-def obstacle_cost_vneck(xt, mult_const=1.0,margin_scale=1.0, inside_scale=5.0,beta=5.0,):
+def obstacle_cost_vneck(xt, mult_const=1.0, margin_scale=5.0, inside_scale=5.0, beta=5.0, sharpness_2d=1.0 ,):
     """
     xt: (*, D) -> (*,)
 
-    MOG-like v-neck:
-    - Gaussian wall around the v-neck boundary margin = 0
-    - smooth penetration penalty when margin > 0
-    - RMS transverse scaling so D=2 has the old geometry
-    - D-1 scaling so high-dimensional transverse gradients do not vanish
+    High-D vneck:
+    - coordinates 0, ..., D-2 are repeated x-like coordinates
+    - final coordinate is the transverse / y-like coordinate
+    - RMS x-like scaling so D=2 has the same geometry and high-D distances stay stable
     """
     shape_batch, D = xt.shape[:-1], xt.shape[-1]
-    assert D >= 2
-
     c_sq, coef = obstacle_cfg_vneck()
 
-    x_sq = xt[..., 0].square()
-    transverse_sq = xt[..., 1:].square().mean(dim=-1)
+    if D==2:
+        x_sq = xt[..., :D - 1].square().mean(dim=-1)
+        transverse_sq = xt[..., -1].square()
 
-    margin = transverse_sq - coef * x_sq - c_sq
+        margin = transverse_sq - coef * x_sq - c_sq
 
-    boundary_cost = torch.exp(-0.5 * (margin / margin_scale).square())
+        boundary_cost = torch.exp(-0.5 * (margin / margin_scale).square())
 
-    positive_margin = F.softplus(margin, beta=beta, threshold=20)
-    inside_cost = torch.expm1(positive_margin / inside_scale)
+        positive_margin = F.softplus(margin, beta=beta, threshold=20)
+        inside_cost = torch.expm1(positive_margin / inside_scale)
 
-    dim_scale = D - 1.0
+        dim_scale = math.sqrt(D - 1.0)
+        return dim_scale * mult_const * (boundary_cost + inside_cost).reshape(*shape_batch)
+    else: 
+        opening_sq = xt[..., :D - 1].square().mean(dim=-1)
+        transverse_sq = xt[..., -1].square()
 
-    return dim_scale * mult_const * (boundary_cost + inside_cost).reshape(*shape_batch)
+        margin = transverse_sq - coef * opening_sq - c_sq
+
+        boundary_cost = torch.exp(-0.5 * (margin / margin_scale).square())
+        positive_margin = F.softplus(margin, beta=beta, threshold=20)
+        inside_cost = torch.expm1(positive_margin / inside_scale)
+        dim_scale= D-1.0
+
+        return dim_scale * mult_const * (boundary_cost + inside_cost).reshape(*shape_batch)
 
 
 # INTERACTION cost functions: BATCHED versions (Markovian projection)

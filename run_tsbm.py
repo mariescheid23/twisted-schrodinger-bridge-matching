@@ -31,7 +31,7 @@ def run(args):
         imf = TSBM_Spline(init_ds, final_ds, test_init_ds, test_final_ds, shape_x, args, accelerator=accelerator)
 
     accelerator.print(accelerator.state)
-    score_net = imf.net if imf.use_bidir else imf.net['f']
+    score_net = imf.net
 
     accelerator.print(score_net)
     accelerator.print('Number of parameters for velocity drift:',

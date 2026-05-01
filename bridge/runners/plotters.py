@@ -20,17 +20,14 @@ cpuize = lambda t: t.cpu() if isinstance(t, torch.Tensor) else t
 batched_cov = torch.func.vmap(lambda x, y: torch.matmul(x.unsqueeze(0).mT, y.unsqueeze(0)))
 
 
-def fit_pca_2d(x):
-    x=x.detach().float().cpu()
-    mean=x.mean(dim=0)
-    _,_, vh=torch.linalg.svd(x-mean, full_matrices=False)
-    components=vh[:2]
-    return(mean, components)
+@torch.no_grad()
+def project_2d(x, projection="first2"):
+    if projection == "first_last":
+        return x[..., [0, -1]]
+    if projection == "first2":
+        return x[..., :2]
+    raise ValueError(f"Unsupported plot projection: {projection}")
 
-def apply_pca_2d(x, mean, components):
-    mean = mean.to(device=x.device, dtype=x.dtype)
-    components=components.to(device=x.device, dtype=x.dtype)
-    return (x-mean)@components.t()
 
 def plot_conditional_bridge_kl_first(ts, kl_t, save_dir, name="conditional_bridge_kl"):
     """
@@ -136,17 +133,13 @@ import torch
 
 
 @torch.no_grad()
-def plot_2D_scatter(ax, x, label=None, s=2, c=None, color=None, zorder=0, marker=None, title=None, alpha=1.0, pca=None):
+def plot_2D_scatter(ax, x, label=None, s=2, c=None, color=None, zorder=0, marker=None, title=None, alpha=1.0, projection="first2", ):
     """
     x: (B, D)
 
     Only plot the first two coordinates.
     """
-    if pca is None: # projection on the first 2 coordinates
-        x = x[:, :2]
-    else:
-        mean, components= pca
-        x=apply_pca_2d(x, mean, components)
+    x = project_2d(x, projection=projection)
     
     x=cpuize(x)
     ax.scatter(x[:, 0], x[:, 1], s=s, c=c, color=color, marker=marker, zorder=zorder, alpha=alpha, label=label)
@@ -223,16 +216,7 @@ class Plotter(object):
 
         self.path_metric_keys = None
 
-        self.plot_projection = self.args.plot.get(
-            "projection",
-            "pca" if self.args.dim > 2 else "first2",
-        )
-
-        self.plot_pca = None
-        if self.args.dim > 2 and self.plot_projection == "pca":
-            x0 = self.imf.init_ds.tensors[0]
-            x1 = self.imf.final_ds.tensors[0]
-            self.plot_pca = fit_pca_2d(torch.cat([x0, x1], dim=0))
+        self.plot_projection = self.args.plot.get( "projection",  "first2" if self.args.dim > 2 else "first2", )
 
     def __call__(self, i, n, fb, name_i=None):
         out = {}
@@ -371,10 +355,10 @@ class Plotter(object):
                                lim_y_up=self.lim_y_up, lim_y_down=self.lim_y_down)
         self.plot_state_cost(ax)
         for j in range(self.plot_num_times):
-            plot_2D_scatter(ax, x_plot[j], color=colors_plot[j], pca=self.plot_pca)
+            plot_2D_scatter(ax, x_plot[j], color=colors_plot[j],projection=self.plot_projection)
         if self.plot_boundary:
             target_label = r'Target: $\pi_T$' if fb == 'f' else r'Target: $\pi_0$'
-            plot_2D_scatter(ax, x_target, marker="x", color='black', label=target_label, pca=self.plot_pca)
+            plot_2D_scatter(ax, x_target, marker="x", color='black', label=target_label, projection=self.plot_projection)
         ax.set_title('Full trajectory: direction ' + fb)
         save_fig(im_dir, 'full_traj')
 
@@ -386,10 +370,10 @@ class Plotter(object):
                                        lim_x_down=self.lim_x_down, lim_y_up=self.lim_y_up, lim_y_down=self.lim_y_down)
                 self.plot_state_cost(ax)
                 plot_2D_scatter(ax, x_plot[j], color=colors_plot[j],
-                                title=f"Step {j + 1}/{self.plot_num_times}, t={t_plot[j]:.2f}", pca=self.plot_pca)
+                                title=f"Step {j + 1}/{self.plot_num_times}, t={t_plot[j]:.2f}", projection=self.plot_projection)
                 if self.plot_boundary:
                     target_label = r'Target: $\pi_T$' if fb == 'f' else r'Target: $\pi_0$'
-                    plot_2D_scatter(ax, x_target, marker="x", color='black', label=target_label, pca=self.plot_pca)
+                    plot_2D_scatter(ax, x_target, marker="x", color='black', label=target_label, projection=self.plot_projection)
                 path = save_fig(im_dir, f"step_{j}")
                 plot_paths.append(path)
 
@@ -423,8 +407,8 @@ class Plotter(object):
 
         ## Plot mean & std (only the first pair)
         colors = get_colors(T, start=0.2, end=0.8, cmap=cmap)
-        plot_2D_scatter(axs[0], vi_results["init_mean"][0], c=colors, title="Mean: init", pca=self.plot_pca)
-        plot_2D_scatter(axs[1], vi_results["final_mean"][0], c=colors, title="Mean: optimized", pca=self.plot_pca)
+        plot_2D_scatter(axs[0], vi_results["init_mean"][0], c=colors, title="Mean: init", projection=self.plot_projection)
+        plot_2D_scatter(axs[1], vi_results["final_mean"][0], c=colors, title="Mean: optimized", projection=self.plot_projection)
         axs[2].plot(vi_results["gpath"].gamma.t, vi_results["init_gamma"][0], "-x")
         axs[2].plot(vi_results["gpath"].gamma.t, vi_results["final_gamma"][0], "-x")
         axs[2].set_xlabel('Control times')
@@ -446,7 +430,7 @@ class Plotter(object):
             xt = xt.permute(2, 0, 1, 3).reshape(S, B * N, D)
         for i, x in enumerate(xt):
             rand_idx = torch.randperm(B * N)[:64]
-            plot_2D_scatter(axs[4], x[rand_idx], color=colors[i], s=1, pca=self.plot_pca)
+            plot_2D_scatter(axs[4], x[rand_idx], color=colors[i], s=1, projection=self.plot_projection)
         axs[4].set_title(r"Optimized $X_t$")
 
         save_fig(im_dir, f'spline_optimization_batch_{index_batch + 1}')
@@ -510,10 +494,7 @@ class AllTimeStateCostPlotter(Plotter):
 
             centers_tensor = torch.as_tensor(centers, dtype=torch.float32)
 
-            if self.plot_pca is not None:
-                centers_2d = apply_pca_2d(centers_tensor, *self.plot_pca).cpu().numpy()
-            else:
-                centers_2d = centers_tensor[:, :2].cpu().numpy()
+            centers_2d = centers_tensor[:, :2].cpu().numpy()
 
             for c in centers_2d:
                 elp = Ellipse(
@@ -551,7 +532,7 @@ class AllTimeStateCostPlotter(Plotter):
                     label=label,
                     s=25,
                     alpha=0.5,
-                    pca=None,)
+                    projection=self.plot_projection)
 
 
     def compute_path_metrics(self, all_x, all_pred, ts):
@@ -573,7 +554,7 @@ class SparseTimeStateCostPlotter(Plotter):
         colors = get_colors(self.V.K, start=0.2, end=0.8, cmap='cool')
         for i, (t, y) in enumerate(zip(self.V.y_times, self.V.y_list)):
             label = f'Prior samples: t={t.item():.2f}' if give_label else None
-            plot_2D_scatter(ax, y, color=colors[i], marker='*', label=label, s=25, alpha=0.5, pca=self.plot_pca)
+            plot_2D_scatter(ax, y, color=colors[i], marker='*', label=label, s=25, alpha=0.5, projection=self.plot_projection)
 
     def compute_path_metrics(self, all_x, all_pred, ts):
         """

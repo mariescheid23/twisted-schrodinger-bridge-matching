@@ -133,12 +133,23 @@ def get_state_cost(args):
 MODEL = 'Model'
 BASIC_MLP = 'Basic'
 
+def get_control_variate_model(args):
+    return ControlVariateNetwork(num_hidden_layers=args.control_variate.num_hidden_layers,
+                                 time_embed_dim=args.control_variate.time_embed_dim,
+                                 t_final=args.T,
+                                 degree=args.control_variate.degree,
+                                 )
 
-def get_model(args, fb):
+
+def get_model(args, fb=None, shared_fb_embedding=None):
     model_tag = getattr(args, MODEL)
 
     if model_tag == BASIC_MLP:
-        shared_score = bool(getattr(args, "shared_fb_embedding", False))
+        shared_score = bool(
+            getattr(args, "shared_fb_embedding", False)
+            if shared_fb_embedding is None
+            else shared_fb_embedding
+        )
         net = ScoreNetwork(
             data_dim=args.dim,
             hidden_dim=args.model.hidden_dim,
@@ -149,12 +160,7 @@ def get_model(args, fb):
             shared_fb_embedding=shared_score,
         )
 
-
-        control_variate_net = ControlVariateNetwork(num_hidden_layers=args.control_variate.num_hidden_layers,
-                                                    time_embed_dim=args.control_variate.time_embed_dim,
-                                                    t_final=args.T,
-                                                    degree=args.control_variate.degree,
-                                                    )
+        control_variate_net = get_control_variate_model(args)
 
     return net, control_variate_net
 

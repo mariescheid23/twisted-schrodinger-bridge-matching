@@ -215,7 +215,7 @@ class Twisted_BM_GeneralCost(Twisted_BM):
                                            coeff_cv_s=None,
                                            cv_net=None,
                                            ratio_iter=1.0,
-                                           force_gsbm=False):
+                                           target_mode=None):
         """
         Computes the target to be regressed with the velocity field.
 
@@ -234,14 +234,14 @@ class Twisted_BM_GeneralCost(Twisted_BM):
         - cv_s_times: (B, S, 1) : loss coefficients associated to CV times
         - cv_net: CV net
         - ratio_iter : float in [0,1] : annealing parameter used to scale the cost term in control variate target
-        - force_gsbm: True or False
+        - target_mode: None or 'gsbm'
 
-        --> target : (B, dim) if 'gsbm' or 'force_gsbm' else (B*S, dim)
+        --> target : (B, dim) if method is 'gsbm' or target_mode == 'gsbm' else (B*S, dim)
         """
         B = x0.shape[0]
         size_no_expand = (-1,) * len(self.d_x)
 
-        if self.method == 'gsbm' or force_gsbm:
+        if self.method == 'gsbm' or target_mode == 'gsbm':
             with torch.no_grad():
                 z_t_mult = z_t.view(B, 1, 1, *self.d_x).expand(-1, -1, B, *size_no_expand)
                 target_gsbm = cond_sampler.drift(t.squeeze(-1), z_t_mult, fb)[torch.arange(B), 0, torch.arange(B)]

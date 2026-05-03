@@ -104,7 +104,7 @@ def get_state_cost(args):
             t_final=args.T,
             h=args.traj_net.h,
             beta=args.traj_net.beta,
-            amp=args.traj_net.weight,
+            amp=args.traj_net.get("weight", args.traj_net.get("amp", 1.0)),
             device=args.device,
             data_path=(
                 hydra.utils.to_absolute_path(args.traj_net.data_path)
@@ -114,6 +114,8 @@ def get_state_cost(args):
             obs_list=None,
             y_cfg=args.traj_net.get("y_cfg", None),
             y_times=args.traj_net.y_times,
+            ratio_obs=args.traj_net.get("ratio_obs", None),
+            neighbor_order=args.traj_net.get("neighbor_order", 4),
             obs_keys=args.traj_net.get("obs_keys", None),
             include_endpoints=args.traj_net.get("include_endpoints", False),
             max_points_per_time=args.traj_net.get("max_points_per_time", None),

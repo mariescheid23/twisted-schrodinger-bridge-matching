@@ -215,7 +215,7 @@ class Twisted_BM_GeneralCost(Twisted_BM):
                                            coeff_cv_s=None,
                                            cv_net=None,
                                            ratio_iter=1.0,
-                                           target_mode=None):
+                                           ):
         """
         Computes the target to be regressed with the velocity field.
 
@@ -234,19 +234,20 @@ class Twisted_BM_GeneralCost(Twisted_BM):
         - cv_s_times: (B, S, 1) : loss coefficients associated to CV times
         - cv_net: CV net
         - ratio_iter : float in [0,1] : annealing parameter used to scale the cost term in control variate target
-        - target_mode: None or 'gsbm'
 
-        --> target : (B, dim) if method is 'gsbm' or target_mode == 'gsbm' else (B*S, dim)
+        - target : (B, dim) if method is 'gsbm' else (B*S, dim)
         """
         B = x0.shape[0]
         size_no_expand = (-1,) * len(self.d_x)
 
-        if self.method == 'gsbm' or target_mode == 'gsbm':
-            with torch.no_grad():
-                z_t_mult = z_t.view(B, 1, 1, *self.d_x).expand(-1, -1, B, *size_no_expand)
-                target_gsbm = cond_sampler.drift(t.squeeze(-1), z_t_mult, fb)[torch.arange(B), 0, torch.arange(B)]
+        with torch.no_grad():
+            z_t_mult = z_t.view(B, 1, 1, *self.d_x).expand(-1, -1, B, *size_no_expand)
+            target_gsbm = cond_sampler.drift(t.squeeze(-1), z_t_mult, fb)[torch.arange(B), 0, torch.arange(B)]
+
+        if self.method == 'gsbm':
             target = target_gsbm
             assert target.shape == (B, *self.d_x)
+
         else:
             assert z_s is not None and s is not None and mask_s is not None
             assert z_s.shape[:2] == s.shape[:2] == mask_s.shape[:2]
@@ -332,10 +333,11 @@ class Twisted_BM_GeneralCost(Twisted_BM):
                         # add to target
                         target += target_cv
             else:
+                target_gsbm = target_gsbm.unsqueeze(1).expand(-1, S, *size_no_expand).reshape(B * S, *self.d_x)
                 if fb == 'f':
-                    mask_cost = (t / self.T < self.max_t_cost).to(x1.dtype)
+                    mask_cost = (t / self.T < self.max_t_cost)
                     target = (x1 - z_t) / (self.T - t)
-                    target -= mask_cost * ratio_iter * mask_s * (self.T - s_times) * grad_cost
+                    target -= mask_cost.to(x1.dtype) * ratio_iter * mask_s * (self.T - s_times) * grad_cost
                     if cv_net is not None:
                         # first cv term : - A_cv * (x1-z_t)
                         target_cv = - A_cv * (x1 - z_t)
@@ -344,16 +346,18 @@ class Twisted_BM_GeneralCost(Twisted_BM):
                         target_cv -= B_cv * coeff_cv_s * (x1 - z_cv_s)
 
                         # third term : - C_cv * valid_mask_s * (T-t) * (T-s_cost) * nabla V_s_cost(z_s_cost)
-                        target_cv -= mask_cost * ratio_iter * C_cv * mask_s * coeff_cv_target_s * (
-                                self.T - s_times) * grad_cost
+                        target_cv -= mask_cost.to(x1.dtype) * ratio_iter * C_cv * mask_s * coeff_cv_target_s * (
+                            self.T - s_times) * grad_cost
+
 
                         # add to target
                         target += target_cv
 
                 else:
-                    mask_cost = (t / self.T > self.min_t_cost).to(x0.dtype)
+                    mask_cost = (t / self.T > self.min_t_cost)
                     target = (x0 - z_t) / t
-                    target -= mask_cost * ratio_iter * mask_s * s_times * grad_cost
+                    target -= mask_cost.to(x0.dtype) * ratio_iter * mask_s * s_times * grad_cost
+
                     if cv_net is not None:
                         # first cv term : - A_cv * (x0-z_t)
                         target_cv = - A_cv * (x0 - z_t)
@@ -362,9 +366,11 @@ class Twisted_BM_GeneralCost(Twisted_BM):
                         target_cv += B_cv * coeff_cv_s * (x0 - z_cv_s)
 
                         # third term : + C_cv * t * s_cost * nabla V_s_cost(z_s_cost)
-                        target_cv += mask_cost * ratio_iter * C_cv * mask_s * coeff_cv_target_s * s_times * grad_cost
+                        target_cv += mask_cost.to(x0.dtype) * ratio_iter * C_cv * mask_s * coeff_cv_target_s * s_times * grad_cost
 
                         # add to target
                         target += target_cv
+                mask_cost = mask_cost.squeeze(-1)
+                target[~mask_cost] = target_gsbm[~mask_cost]
             assert target.shape == (B * S, *self.d_x)
         return target

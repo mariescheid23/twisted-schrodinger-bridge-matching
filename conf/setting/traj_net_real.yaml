@@ -1,0 +1,36 @@
+# @package _global_
+
+setting_name: traj_net_real
+cost_name: traj_net
+dim: 2
+
+dataset:
+  load_data: True
+  data_name: eb_npz
+  npz_path: /home/labcmap/marie.scheid/projects/TSBM/data/clean_data/dim2/eb_days.npz
+  boundary_keys: [0, 4]   # replace 4 by your last day key
+  dataset_size: 1024
+  test_dataset_size: 1024
+
+traj_net:
+  data_path: ${dataset.npz_path}
+  obs_keys: [1, 2, 3]     # middle days only
+  y_times: [0.25, 0.50, 0.75]
+  ratio_obs: 0.20
+  h: 0.03
+  beta: 2.0
+  amp: 1
+
+  include_endpoints: False
+
+  max_points_per_time: null
+  obs_chunk_size: 128
+
+plot:
+  plot_boundary: true
+  projection: first2
+  lim_x_up: 3
+  lim_x_down: -2
+  lim_y_up: 3
+  lim_y_down: -3
+

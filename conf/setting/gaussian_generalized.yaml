@@ -34,7 +34,7 @@ quad_cost:
   ent: 0.                                      # entropy cost
   cgst: 0.                                     # congestion cost
   compute_ground_truth: False                  # True only in the Gaussian SB setting
-  y_times: [0.65, 1.60] # [0.33, 0.66]                        # cost times (>0 and <T)
+  y_times: [0.4, 1.60] # [0.33, 0.66]                        # cost times (>0 and <T)
   cost_std: 0.05
   y_cfg:                                       # prior sample config
     setting: default

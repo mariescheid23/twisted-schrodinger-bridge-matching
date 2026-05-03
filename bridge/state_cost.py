@@ -291,7 +291,7 @@ def obstacle_cost_gmm_old(xt):
     cost3 = F.softplus(100 * (radius - dist3), beta=1, threshold=20)
     return (cost1 + cost2 + cost3).reshape(*Bs)
 
-def obstacle_cost_gmm( xt, mult_const=1000.0, scale_x=1.5,scale_y=1.5,   radius=1.5,sharpness=100.0,width_mult=1.0, ):
+def obstacle_cost_gmm( xt, mult_const=1000.0, scale_x=1.5,scale_y=1.5,   radius=1.5,width_mult=1.0, ):
     shape_batch, D = xt.shape[:-1], xt.shape[-1]
 
     centers = obstacle_cfg_gmm(D)
@@ -368,7 +368,7 @@ def obstacle_cost_stunnel(xt, beta=1.0, threshold=20.):
     cost = (c1 + c2).reshape(*Bs)
     return cost
 
-def obstacle_cost_stunnel_mog(xt, mult_const=1000., scale_x=2.0, scale_y=8.0,sharpness_2d=1.0,width_mult=1.0, ):
+def obstacle_cost_stunnel_mog(xt, mult_const=1000., scale_x=2.0, scale_y=8.0,width_mult=1.0, ):
     shape_batch, D = xt.shape[:-1], xt.shape[-1]
 
     _, _, _, centers = obstacle_cfg_stunnel(D)
@@ -424,7 +424,7 @@ def obstacle_cost_stunnel_mog(xt, mult_const=1000., scale_x=2.0, scale_y=8.0,sha
         return amp * cost.reshape(*shape_batch)
 
 
-def obstacle_cost_vneck(xt, mult_const=1.0, margin_scale=5.0, inside_scale=5.0, beta=5.0, sharpness_2d=1.0 ,):
+def obstacle_cost_vneck(xt, mult_const=1.0, margin_scale=5.0, inside_scale=5.0, beta=5.0,):
     """
     xt: (*, D) -> (*,)
 
@@ -961,9 +961,9 @@ class KLStateCost(torch.nn.Module):
 
 
 class TrajNetPotential(torch.nn.Module):
-    def __init__(self, dim, t_final, h=0.1, beta=1, device=None, data_path=None, obs_list=None, 
-                 y_cfg=None, y_times=None, obs_keys=None, include_endpoints=True, 
-                 max_points_per_time=None, obs_chunk_size=512, seed=0, amp=1,):
+    def __init__(self, dim, t_final, h=0.1, beta=1, device=None, data_path=None, obs_list=None,
+                 y_cfg=None, y_times=None, obs_keys=None, include_endpoints=True,
+                 max_points_per_time=None, ratio_obs=None, obs_chunk_size=512, seed=0, amp=1, neighbor_order=4,):
 
         super().__init__()
         self.dim = int(dim)
@@ -975,10 +975,12 @@ class TrajNetPotential(torch.nn.Module):
         self.include_endpoints = bool(include_endpoints)
 
         self.beta = float(beta)
-        self.density_reg_h = float(h)
+        self.h = float(h)
         self.amp = float(amp)
-        assert self.density_reg_h > 0
+        self.ratio_obs= ratio_obs
 
+        self.neighbor_order = int(neighbor_order)
+        
         raw_list = self._load_snapshots(data_path, obs_list, obs_keys, y_cfg, seed)
         rng = np.random.default_rng(seed)
 
@@ -987,8 +989,9 @@ class TrajNetPotential(torch.nn.Module):
             y_np = y.detach().cpu().numpy() if isinstance(y, torch.Tensor) else np.asarray(y)
             y_np = y_np.astype(np.float32)
 
-            if max_points_per_time is not None and y_np.shape[0] > max_points_per_time:
-                idx = rng.choice(y_np.shape[0], size=max_points_per_time, replace=False)
+            # This is applied per observation day before the days are aggregated.
+            if ratio_obs is not None:
+                idx = rng.choice(y_np.shape[0], size=int(y_np.shape[0]*ratio_obs), replace=False)
                 y_np = y_np[idx]
 
             self.y_list.append(torch.from_numpy(y_np))
@@ -1036,21 +1039,39 @@ class TrajNetPotential(torch.nn.Module):
         return raw_list
     
     def density_potential(self, x):
-        shape = x.shape[:-1]
-        x_flat = x.reshape(-1, self.dim)
+            shape = x.shape[:-1]
+            x_flat = x.reshape(-1, self.dim)
 
-        obs = self.density_obs.to(device=x_flat.device, dtype=x_flat.dtype)
+            obs = self.density_obs.to(device=x_flat.device, dtype=x_flat.dtype)
 
-        out_chunks = []
-        chunk_size = self.obs_chunk_size
+            out_chunks = []
+            chunk_size = self.obs_chunk_size
+            order = self.neighbor_order
 
-        for x_chunk in x_flat.split(chunk_size, dim=0):
-            r = F.softplus(torch.cdist(x_chunk, obs).pow(2) - self.density_reg_h ** 2)
-            weights = torch.softmax(-self.beta * r, dim=1)
-            U = (weights * r).sum(dim=1)
-            out_chunks.append(U)
+            for x_chunk in x_flat.split(self.obs_chunk_size, dim=0):
+                x2 = (x_chunk ** 2).sum(dim=1, keepdim=True)
+                z2 = (obs ** 2).sum(dim=1).unsqueeze(0)
+                sqdist = (x2 + z2 - 2.0 * x_chunk @ obs.T).clamp_min(0.0)
 
-        return torch.cat(out_chunks, dim=0).reshape(shape)
+                r = F.softplus((sqdist - self.h ** 2) / self.dim)
+
+                log_a = torch.zeros_like(r)
+                U = torch.zeros(x_chunk.shape[0], device=x_chunk.device, dtype=x_chunk.dtype)
+
+                for ell in range(self.neighbor_order):
+                    logits = log_a - self.beta * r
+                    weights = torch.softmax(logits, dim=1)
+
+                    U = U + (weights * r).sum(dim=1)
+
+                    if ell < self.neighbor_order - 1:
+                        log_a = log_a + torch.log((1.0 - weights).clamp_min(1e-6))
+
+                U = U / self.neighbor_order
+                out_chunks.append(U)
+
+
+            return torch.cat(out_chunks, dim=0).reshape(shape)
 
     
     def forward(self, xt, t, cond_sampler=None, imf_train=False):

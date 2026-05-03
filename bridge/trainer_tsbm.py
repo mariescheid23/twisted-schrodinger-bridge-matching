@@ -738,7 +738,8 @@ class TSBM:
             self.i, self.n, self.fb = i, n, training_stage
 
             if i != num_iter:
-                self.save_step(i, n, training_stage, num_iter=num_iter)
+                self.save_step(i,  n,  training_stage,  num_iter=num_iter, force_test=(training_stage == "finetuning" and i % refresh_every == 0),  )
+
 
         self.save_step(num_iter, n, training_stage, num_iter=num_iter)
 
@@ -997,13 +998,13 @@ class TSBM:
     def save_current_ckpt(self):
         self.save_ckpt(self.i, self.n, self.fb)
 
-    def save_step(self, i, n, fb, num_iter=None):
+    def save_step(self, i, n, fb, num_iter=None, force_test=False,):
         end_iter = self.num_iter if num_iter is None else num_iter
 
         if self.use_bidir and fb in ["pretraining", "finetuning"]:
             if i == end_iter or i % self.stride_ckpt == 0:
                 self.save_ckpt(i, n, fb)
-            if i == end_iter or i % self.stride == 0:
+            if force_test or i == end_iter or i % self.stride == 0:
                 self.plot_and_test_bidir_step(i, n, fb)
             return
 
@@ -1582,9 +1583,13 @@ class TSBM_Spline(TSBM):
                                                                   mask_s, z_cv_s, cv_s_times, coeff_cv_s,
                                                                   self.cv_net[fb], ratio_iter,)
 
+        t_ = t.expand(-1, S).reshape(B * S)
+        mask_cost = (t_ / self.T < self.V.max_t_cost) if fb == 'f' else (t_ / self.T > self.V.min_t_cost)
+
         if self.args.cost_name in DISC_STATE_COSTS and self.use_control_variate and vi_loss == 'ours':
             # discrete time + CV : corrective term due to the mismatch between cost times and boundary times 0/T
             target_boundary = self.compute_corrective_cv_term(x0, x1, t, z_s, s_times, mask_s, gpath, fb)
+            target_boundary[~mask_cost] = torch.zeros_like(target)[~mask_cost]
         else:
             target_boundary = torch.zeros_like(target)
         target += target_boundary
@@ -1604,30 +1609,6 @@ class TSBM_Spline(TSBM):
 
         # Compute IMF loss
         sq_errors = (pred - target) ** 2
-
-        # Use GSBM only on the unreachable side for each direction.
-        if self.vi_loss == 'ours':
-            target_gsbm = self.langevin.get_train_target_from_cond_sampler(x0, x1, z_t, t, fb, gpath, z_s=None, s=None, s_times=None, mask_s=None, z_cv_s=None, cv_s_times=None, coeff_cv_s=None, cv_net=None, ratio_iter=ratio_iter,target_mode="gsbm", )
-
-            pred_gsbm = self.score_forward(fb, z_t, t)
-            sq_errors_gsbm = (pred_gsbm - target_gsbm) ** 2
-
-            minus_ones = (-1,) * len(self.shape_x)
-            sq_errors_gsbm = sq_errors_gsbm.unsqueeze(1).expand(-1, S, *minus_ones).reshape(B * S, *self.shape_x)
-            target_gsbm = target_gsbm.unsqueeze(1).expand(-1, S, *minus_ones).reshape(B * S, *self.shape_x)
-
-            t_unit = t / self.T
-            if fb == "f":
-                mask_tsbm = t_unit <= self.V.max_t_cost
-            elif fb == "b":
-                mask_tsbm = t_unit >= self.V.min_t_cost
-            else:
-                raise ValueError(f"Unknown direction: {fb}")
-            mask_tsbm = mask_tsbm.to(sq_errors.dtype)
-            mask_tsbm = mask_tsbm.unsqueeze(1).expand(-1, S, -1).reshape(B * S, 1)
-
-            sq_errors = mask_tsbm * sq_errors + (1. - mask_tsbm) * sq_errors_gsbm
-            target = mask_tsbm * target + (1. - mask_tsbm) * target_gsbm
 
         # Compute the target variance term along s: 0 in the case of GSBM/warmstart
         target = target.reshape(B, effective_S, *self.shape_x)

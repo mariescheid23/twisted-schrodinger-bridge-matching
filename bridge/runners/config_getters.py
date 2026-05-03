@@ -118,7 +118,6 @@ def get_state_cost(args):
             neighbor_order=args.traj_net.get("neighbor_order", 4),
             obs_keys=args.traj_net.get("obs_keys", None),
             include_endpoints=args.traj_net.get("include_endpoints", False),
-            max_points_per_time=args.traj_net.get("max_points_per_time", None),
             obs_chunk_size=args.traj_net.get("obs_chunk_size", 1024),
             seed=args.seed,
         )
@@ -173,8 +172,10 @@ def get_model(args, fb=None, shared_fb_embedding=None):
 def get_optimizer(net, cv_net, args):
     sbm_lr = args.sbm_lr
     cv_lr = args.cv_lr
+    weight_decay = float(getattr(args, "weight_decay", 0.0))
+
     optimizer_args = [
-        {"params": net.parameters(), "lr": sbm_lr},
+        {"params": net.parameters(), "lr": sbm_lr, "weight_decay": weight_decay},
     ]
     if cv_net is not None:
         optimizer_args.append({"params": cv_net.parameters(), "lr": cv_lr})

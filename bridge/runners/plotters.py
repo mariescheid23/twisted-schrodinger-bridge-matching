@@ -95,7 +95,7 @@ def plot_mean_std_curve(ax, ts, values_bs, label, log=False):
         upper = upper.clamp_min(1e-12)
 
     line = ax.plot(ts, mean, label=label)[0]
-    ax.fill_between(ts, lower, upper, alpha=0.25, color=line.get_color())
+    #ax.fill_between(ts, lower, upper, alpha=0.25, color=line.get_color())
 
 
 

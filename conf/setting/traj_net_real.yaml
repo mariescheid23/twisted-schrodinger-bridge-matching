@@ -15,16 +15,15 @@ dataset:
 traj_net:
   data_path: ${dataset.npz_path}
   obs_keys: [1, 2, 3]     # middle days only
-  y_times: [0.25, 0.50, 0.75]
-  ratio_obs: 0.20
-  h: 0.03
-  beta: 2.0
+  y_times: [0.5, 1.0, 1.5]
+  ratio_obs: 0.1
+  h: 0.1
+  beta: 5.0
   amp: 1
 
   include_endpoints: False
 
-  max_points_per_time: null
-  obs_chunk_size: 128
+  obs_chunk_size: 2048
 
 plot:
   plot_boundary: true

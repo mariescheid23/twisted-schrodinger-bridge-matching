@@ -24,7 +24,7 @@ from .runners.config_getters import get_model, get_control_variate_model, get_op
 from .runners.plotters import save_fig, plot_conditional_bridge_kl
 from .data.metrics import compute_conditional_bridge_kl
 
-DISC_STATE_COSTS = ['quadratic', 'kl_div']  # discrete time state cost names
+DISC_STATE_COSTS = ['quadratic', 'kl_div', 'traj_net']  # discrete time state cost names
 
 
 def _cfg_get(cfg, name):
@@ -56,8 +56,8 @@ class TSBM:
         self.test_init_ds = test_init_ds
         self.test_final_ds = test_final_ds
         self.shape_x = shape_x
-        self.len_ds = len(self.init_ds)
-        self.len_test_ds = len(self.test_init_ds)
+        self.len_ds = min(len(self.init_ds), len(self.final_ds))
+        self.len_test_ds = min(len(self.test_init_ds), len(self.test_final_ds))
 
         # general SB params
         self.T = self.args.T
@@ -510,18 +510,18 @@ class TSBM:
         if bidir_sde_cache:
             set_ds = self.final_ds if forward_or_backward == 'f' else self.init_ds
             set_dl = iter(self.build_dataloader(set_ds, batch_size=self.cache_batch_size,
-                                                repeat=False, drop_last=False))
-            num_batches = math.ceil(len(set_ds) / self.cache_batch_size)
+                                    repeat=False, drop_last=True))
+            num_batches = len(set_ds) // self.cache_batch_size
         else:
             # Initial dataset -> build new dataloader
             self.cache_init_dl = iter(
-                self.build_dataloader(self.init_ds, batch_size=self.cache_batch_size, repeat=False, drop_last=False))
+                self.build_dataloader(self.init_ds, batch_size=self.cache_batch_size, repeat=False, drop_last=True))
 
             # Final dataset -> build new dataloader
             self.cache_final_dl = iter(
-                self.build_dataloader(self.final_ds, batch_size=self.cache_batch_size, repeat=False, drop_last=False))
+                self.build_dataloader(self.final_ds, batch_size=self.cache_batch_size, repeat=False, drop_last=True))
 
-            num_batches = math.ceil(self.len_ds / self.cache_batch_size)
+            num_batches = self.len_ds // self.cache_batch_size
 
         self.accelerator.print(f"Building Conditional Sampler from {num_batches} data batches...")
         cond_outputs = []
@@ -593,6 +593,25 @@ class TSBM:
 
             plot_conditional_bridge_kl(ts=ts_kl,kl_bs=kl_bs,mean_err_bs=mean_err_bs,
                                        var_err_bs=var_err_bs,save_dir=im_dir,name="conditional_bridge_forward_kl_all_batches",)
+            bridge_kl_metrics = {
+                "fb": forward_or_backward,
+                "conditional_bridge_forward_kl_mean_t": kl_bs.mean().item(),
+                "conditional_bridge_mean_error_mean_t": mean_err_bs.mean().item(),
+                "conditional_bridge_var_error_mean_t": var_err_bs.mean().item(),
+                "imf_iter": n, }
+
+            self.save_logger.log_metrics( bridge_kl_metrics, step=self.compute_current_step(0, n),)
+            torch.save(
+                {
+                    "ts": ts_kl,
+                    "kl_t": kl_bs.mean(dim=0),
+                    "kl_bs": kl_bs,
+                    "mean_err_t": mean_err_bs.mean(dim=0),
+                    "mean_err_bs": mean_err_bs,
+                    "var_err_t": var_err_bs.mean(dim=0),
+                    "var_err_bs": var_err_bs,
+                },
+                os.path.join(im_dir, "conditional_bridge_forward_kl_curves.pt"),  )
 
         cache_ds = self.get_conditional_dataset(cond_outputs)
         cache_dl = self.build_dataloader(cache_ds, self.batch_size)
@@ -911,10 +930,16 @@ class TSBM:
         sample_direction, _ = self.compute_prev_it(forward_or_backward, n)
         bar_iter = tqdm(range(step, self.num_iter + 1))
 
+        cache_refresh_stride = (
+            int(self.args.cache_refresh_stride)
+            if first_it
+            else int(getattr(self.args, "finetune_cache_refresh_stride", self.args.cache_refresh_stride))
+        )
+        refresh_every = max(1, (self.len_ds * cache_refresh_stride) // self.batch_size)
+
         for i in bar_iter:
 
-            if (i == step) or (i - 1) % (
-                    (self.len_ds * int(self.args.cache_refresh_stride)) // self.batch_size) == 0:
+            if (i == step) or (i - 1) % refresh_every == 0:
                 # Perform Reciprocal projection at the beginning of the iterations or at a certain refresh stride
                 torch.cuda.empty_cache()
                 self.build_cache_dataloader(forward_or_backward, n, first_it)

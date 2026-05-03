@@ -9,21 +9,21 @@ dataset:
   data_name: eb_npz
   npz_path: /home/labcmap/marie.scheid/projects/TSBM/data/clean_data/dim2/eb_days.npz
   boundary_keys: [0, 4]   # replace 4 by your last day key
-  dataset_size: 1024
-  test_dataset_size: 1024
+  dataset_size: 2048
+  test_dataset_size: 2048
 
 traj_net:
   data_path: ${dataset.npz_path}
   obs_keys: [1, 2, 3]     # middle days only
   y_times: [0.5, 1.0, 1.5]
-  ratio_obs: 0.1
+  ratio_obs: 0.5
   h: 0.1
-  beta: 5.0
+  beta: 50.0
   amp: 1
 
   include_endpoints: False
 
-  obs_chunk_size: 2048
+  obs_chunk_size: 8192
 
 plot:
   plot_boundary: true

@@ -1080,7 +1080,7 @@ class TrajNetPotential_Old(torch.nn.Module):
 class TrajNetPotential(torch.nn.Module):
     def __init__(self, dim, t_final, h=0.1, beta=1, device=None, data_path=None, obs_list=None,
                  y_cfg=None, y_times=None, obs_keys=None, include_endpoints=True,
-                 ratio_obs=None, obs_chunk_size=2018, seed=0,
+                 ratio_obs=None, obs_chunk_size=8192, seed=0,
                  amp=1, neighbor_order=4):
 
         super().__init__()
@@ -1156,8 +1156,18 @@ class TrajNetPotential(torch.nn.Module):
 
         return raw_list
 
-    def _density_potential_at_time(self, x, k):
-        shape = x.shape[:-1]
+    def _density_potential_at_time(self, x, k, eps=1e-6):
+        """Compute the density potential at one discrete cost time.
+
+        Args:
+        - x: (*, D) -> points evaluated at cost time index k.
+        - k: int -> index of the snapshot in self.y_list, between 0 and K-1.
+        - eps: float -> numerical precision used in sqrt/log operations.
+
+        Returns:
+        - U: (*) -> density potential evaluated at x.
+        """
+        shape = x.shape[:-1]  # (*,)
         x_flat = x.reshape(-1, self.dim)  # (B, D)
 
         obs = self.y_list[k].to(device=x_flat.device, dtype=x_flat.dtype)  # (L_k, D)
@@ -1165,59 +1175,64 @@ class TrajNetPotential(torch.nn.Module):
 
         out_chunks = []
 
-        for x_chunk in x_flat.split(self.obs_chunk_size, dim=0):  # (C, D) with C the chunk size
+        for x_chunk in x_flat.split(self.obs_chunk_size, dim=0):  # (C, D)
             x_sq = (x_chunk ** 2).sum(dim=1, keepdim=True)  # (C, 1)
             sqdist = (x_sq + obs_sq - 2.0 * x_chunk @ obs.T).clamp_min(0.0)  # (C, L_k)
 
-            dist = torch.sqrt(sqdist + 1e-12)   # (C, L_k)
-            r = F.softplus(dist - self.h)  # / math.sqrt(self.dim))  # (C, L_k)
+            dist = torch.sqrt(sqdist + eps)  # (C, L_k)
+            r = F.softplus(dist - self.h)  # (C, L_k)
 
-            eps = 1e-6
             logits = -self.beta * r  # (C, L_k)
             cumulative_w = torch.zeros_like(r)  # (C, L_k)
 
             for _ in range(self.neighbor_order):
                 log_remaining = torch.log1p(-cumulative_w.clamp_max(1.0 - eps))  # (C, L_k)
-                w = torch.softmax(log_remaining + logits, dim=1)  # (C, L_k)
+                log_w_unnorm = log_remaining + logits  # (C, L_k)
+
+                w = torch.softmax(log_w_unnorm, dim=1)  # (C, L_k)
+
                 cumulative_w = cumulative_w + w  # (C, L_k)
 
             U = (cumulative_w * r).sum(dim=1) / self.neighbor_order  # (C,)
+
             out_chunks.append(U)
 
-        return torch.cat(out_chunks, dim=0).reshape(shape)  # shape == x.shape[:-1]
+        return torch.cat(out_chunks, dim=0).reshape(shape)  # (*,)
 
     def attraction_cost(self, xt, t):
-        t = torch.as_tensor(t, device=xt.device).reshape(-1).long()  # (n_t,)
+        """Vectorized version of the trajectory-network state cost.
 
-        if xt.ndim == 2:
-            n = xt.shape[0]
-            # xt: (N, D), t: scalar / (1,) / (N,)
+        Args:
+        - xt: (*, T, D) -> particles evaluated at discrete cost times.
+        - t: (T,) -> cost time indexes, between 0 and K-1.
 
-            if t.numel() == 1:
-                t = t.expand(n)  # (N,)
+        Returns:
+        - cost: (*, T) -> attraction cost.
+        """
+        T, D = xt.shape[-2:]
+        assert D == self.dim
 
-            out = torch.zeros(n, device=xt.device, dtype=xt.dtype)  # (N,)
-            for k in torch.unique(t).detach().cpu().tolist():
-                idx = t == int(k)  # (N,)
-                out[idx] = self._density_potential_at_time(xt[idx], int(k))  # (idx.sum(),)
+        t = torch.as_tensor(t, device=xt.device).long()  # (T,)
+        assert t.shape == (T,)
 
-            return out  # (N,)
+        cost = torch.zeros(xt.shape[:-1], device=xt.device, dtype=xt.dtype)  # (*, T)
+        batch_shape = xt.shape[:-2]  # (*,)
 
-        K_eval, D = xt.shape[-2:]
-        # xt: (..., K_eval, D), t: (K_eval,)
+        for j in range(T): # T: number of cost times in xt
+            k = int(t[j].item()) # index of obs time
+            xj = xt[..., j, :].reshape(-1, self.dim)  # (B, D)
+            cost[..., j] = self._density_potential_at_time(xj, k).reshape(batch_shape)  # (*,)
 
-        out = torch.zeros(xt.shape[:-1], device=xt.device, dtype=xt.dtype)  # (..., K_eval)
-        batch_shape = xt.shape[:-2]
-
-        for j in range(K_eval):
-            k = int(t[j].item())
-            xj = xt[..., j, :].reshape(-1, self.dim)  # (prod(batch_shape), D)
-            out[..., j] = self._density_potential_at_time(xj, k).reshape(batch_shape)  # batch_shape
-
-        return out  # (..., K_eval)
+        return cost  # (*, T)
 
     def forward(self, xt, t, cond_sampler=None, imf_train=False):
-        V = self.amp * self.attraction_cost(xt, t)  # xt.shape[:-1]
+        """
+        Args:
+        - xt: (*, T, D)
+        - t: (T,) -> cost time indexes, not continuous times.
 
-        return V  # xt.shape[:-1]
-
+        Returns:
+        - V: (*, T)
+        """
+        V = self.amp * self.attraction_cost(xt, t)  # (*, T)
+        return V  # (*, T)

@@ -75,7 +75,7 @@ batch_size: 512                    # batch size of (t,xt)
 num_s_per_t: 16                     # batch size associated to cost times
 num_epochs: 2500                    # (order of magnitude for GSBM : 3000 epochs for dataset of size 2500 with dim = 2)
 sbm_lr: 3e-4                        # learning rate for velocity field
-weight_decay: 5e-5
+#weight_decay: 5e-5
 loss_scale: False                   # apply DSBM loss rescaling : only active for DSBM
 # control variate for cost term : can be used with TSBM & DSBM (not GSBM)
 use_control_variate: True
@@ -97,7 +97,7 @@ loss_param: 'velocity'              # 'velocity', 'denoiser' : in early expes, '
 ## Cache setting -> coupling update & conditional sampler fitting
 cache_batch_size: 1024               # batch size for conditional sampler fitting
 cache_refresh_stride: ${num_epochs}  # every ... out of the nb of epochs, refresh the conditional sampler
-finetune_cache_refresh_stride: 100  # later IMF refreshes
+#finetune_cache_refresh_stride: 100  # later IMF refreshes
 
 ## Bidirectional setting
 

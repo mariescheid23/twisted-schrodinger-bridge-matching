@@ -960,123 +960,6 @@ class KLStateCost(torch.nn.Module):
         return V
 
 
-class TrajNetPotential_Old(torch.nn.Module):
-    def __init__(self, dim, t_final, h=0.1, beta=1, device=None, data_path=None, obs_list=None,
-                 y_cfg=None, y_times=None, obs_keys=None, include_endpoints=True,
-                 max_points_per_time=None, ratio_obs=None, chunk_size=2048, seed=0, amp=1, neighbor_order=5,):
-
-        super().__init__()
-        self.dim = int(dim)
-        self.t_final = float(t_final)
-        self.device = device
-        self.chunk_size = int(chunk_size)
-        self.K = len(y_times)
-        self.y_times = torch.tensor(y_times, dtype=torch.float32, device=device)
-        self.include_endpoints = bool(include_endpoints)
-
-        self.beta = float(beta)
-        self.h = float(h)
-        self.amp = float(amp)
-        self.ratio_obs= ratio_obs
-
-        self.neighbor_order = int(neighbor_order)
-        
-        raw_list = self._load_snapshots(data_path, obs_list, obs_keys, y_cfg, seed)
-        rng = np.random.default_rng(seed)
-
-        self.y_list = []
-        for y in raw_list:
-            y_np = y.detach().cpu().numpy() if isinstance(y, torch.Tensor) else np.asarray(y)
-            y_np = y_np.astype(np.float32)
-
-            # This is applied per observation day before the days are aggregated.
-            if ratio_obs is not None:
-                idx = rng.choice(y_np.shape[0], size=int(y_np.shape[0]*ratio_obs), replace=False)
-                y_np = y_np[idx]
-
-            self.y_list.append(torch.from_numpy(y_np))
-
-        #self.y_list = (self.y_list).to(device)
-
-    def _load_snapshots(self, data_path, obs_list, obs_keys, y_cfg, seed):
-        if obs_list is not None:
-            return obs_list
-
-        if y_cfg is not None:
-            return self._build_gaussian_snapshots(y_cfg, seed)
-
-        payload = np.load(data_path, allow_pickle=False)
-        files = list(payload.files)
-
-        if obs_keys is not None:
-            keys = [str(k) for k in obs_keys]
-            return [payload[k] for k in keys]
-
-        numeric_keys = sorted([k for k in files if k.isdigit()], key=lambda x: int(x))
-        if numeric_keys:
-            if (not self.include_endpoints) and len(numeric_keys) == self.K + 2:
-                numeric_keys = numeric_keys[1:-1]
-            return [payload[k] for k in numeric_keys]
-
-    def _build_gaussian_snapshots(self, y_cfg, seed):
-        y_types = y_cfg["y_types"]
-        y_centers = y_cfg["y_centers"]
-        y_vars = y_cfg["y_vars"]
-        y_nbs = y_cfg["y_nbs"]
-
-        raw_list = []
-        for i in range(self.K):
-            distr = Gaussian if y_types[i] == "gaussian" else GaussianMixture
-            generator = torch.Generator()
-            generator.manual_seed(seed + i)
-
-            p = distr(y_centers[i], y_vars[i], device="cpu", generator=generator)
-            y = p(y_nbs[i])
-
-            raw_list.append(y)
-
-        return raw_list
-    
-    def density_potential(self, xt, t):
-            shape = xt.shape[:-1]
-            x_flat = xt.reshape(-1, self.dim)
-
-            obs = self.y_list.to(device=x_flat.device, dtype=x_flat.dtype)
-
-            out_chunks = []
-            chunk_size = self.chunk_size
-            order = self.neighbor_order
-
-            for x_chunk in x_flat.split(self.chunk_size, dim=0):
-                x2 = (x_chunk ** 2).sum(dim=1, keepdim=True)
-                z2 = (obs ** 2).sum(dim=1).unsqueeze(0)
-                sqdist = (x2 + z2 - 2.0 * x_chunk @ obs.T).clamp_min(0.0)
-                dist=torch.sqrt(sqdist)
-                r = F.softplus((dist - self.h ) / math.sqrt(self.dim))
-
-                eps = 1e-6
-                logits = -self.beta * r  # (B, L)
-                cumulative_w = torch.zeros_like(r)  # (B, L)
-
-                for _ in range(self.neighbor_order):
-                    log_remaining = torch.log1p(-cumulative_w.clamp_max(1.0 - eps))
-                    # then cumulative_w max value is 1-eps
-                    log_w_unnorm = log_remaining + logits  # (B, L)
-
-                    w = torch.softmax(log_w_unnorm, dim=1)  # (B, L)
-
-                    cumulative_w = cumulative_w + w  # (B, L)
-
-                    U = ((cumulative_w * r).sum(dim=1)) / self.neighbor_order  # (B,) 
-                out_chunks.append(U)
-
-            return torch.cat(out_chunks, dim=0).reshape(shape)
-
-    
-    def forward(self, xt, t, cond_sampler=None, imf_train=False):
-        return self.amp * self.density_potential(xt)
-
-
 class TrajNetPotential(torch.nn.Module):
     def __init__(self, dim, t_final, h=0.1, beta=1, device=None, data_path=None, obs_list=None,
                  y_cfg=None, y_times=None, obs_keys=None, include_endpoints=True,
@@ -1105,7 +988,6 @@ class TrajNetPotential(torch.nn.Module):
         rng = np.random.default_rng(seed)
 
         self.y_list = []     # list of K tensors, each (L_k, D), kept on CPU
-        self.y_sq_list = []  # list of K tensors, each (L_k,), kept on CPU
         for y in raw_list:
             y_np = y.detach().cpu().numpy() if isinstance(y, torch.Tensor) else np.asarray(y)
             y_np = y_np.astype(np.float32)  # (L_k, D)
@@ -1117,7 +999,36 @@ class TrajNetPotential(torch.nn.Module):
 
             y_cpu = torch.from_numpy(y_np)  # (L_k, D)
             self.y_list.append(y_cpu)
-            self.y_sq_list.append((y_cpu ** 2).sum(dim=1))  # (L_k,)
+
+        # y_list is a Python list of tensors:
+        # y_list[k]: (L_k, D)
+        K = len(self.y_list)
+        Lmax = max(y.shape[0] for y in self.y_list)
+
+        dtype = self.y_list[0].dtype
+        self.device = device if device is not None else self.y_list[0].device
+
+        y_pad = torch.zeros(K, Lmax, self.dim, dtype=dtype, device=self.device)
+        y_sq_pad = torch.zeros(K, Lmax, dtype=dtype, device=self.device)
+        y_mask = torch.zeros(K, Lmax, dtype=torch.bool, device=self.device)
+
+        for k, y in enumerate(self.y_list):
+            L_k = y.shape[0]
+            y = y.to(device=self.device, dtype=dtype)
+
+            y_pad[k, :L_k] = y
+            y_sq_pad[k, :L_k] = (y ** 2).sum(dim=-1)
+            y_mask[k, :L_k] = True
+
+        self.register_buffer("y_pad", y_pad)          # (K, Lmax, D)
+        self.register_buffer("y_sq_pad", y_sq_pad)    # (K, Lmax)
+        self.register_buffer("y_mask", y_mask)        # (K, Lmax)
+
+        self._vmapped_evaluate_over_t = torch.vmap(
+                    self._density_potential_at_time,
+                    in_dims=(1, 0,0,0),
+                    out_dims=1,
+        )
 
     def _load_snapshots(self, data_path, obs_list, obs_keys, y_cfg, seed):
         if obs_list is not None:
@@ -1156,74 +1067,86 @@ class TrajNetPotential(torch.nn.Module):
 
         return raw_list
 
-    def _density_potential_at_time(self, x, k, eps=1e-6):
-        """Compute the density potential at one discrete cost time.
-
-        Args:
-        - x: (*, D) -> points evaluated at cost time index k.
-        - k: int -> index of the snapshot in self.y_list, between 0 and K-1.
-        - eps: float -> numerical precision used in sqrt/log operations.
-
-        Returns:
-        - U: (*) -> density potential evaluated at x.
+    def _density_potential_at_time(self, x, obs, obs_sq, mask_k, eps=1e-6):
         """
-        shape = x.shape[:-1]  # (*,)
-        x_flat = x.reshape(-1, self.dim)  # (B, D)
+        x: (..., D), typically (B, D)
+        k: scalar long tensor
+        returns: x.shape[:-1]
+        """
+        shape = x.shape[:-1]
+        x_flat = x.reshape(-1, self.dim) # (B, D)
 
-        obs = self.y_list[k].to(device=x_flat.device, dtype=x_flat.dtype)  # (L_k, D)
-        obs_sq = self.y_sq_list[k].to(device=x_flat.device, dtype=x_flat.dtype).unsqueeze(0)  # (1, L_k)
+        # Tensor indexing by scalar tensor k is vmap-compatible.
+        obs = obs.to(dtype=x_flat.dtype)  # (Lmax, D)
+        obs_sq = obs_sq.to(dtype=x_flat.dtype)  # (Lmax,)
+
+        obs_sq = obs_sq.unsqueeze(0) # (1, Lmax)
+        mask_2d = mask_k.unsqueeze(0) # (1, Lmax)
 
         out_chunks = []
 
-        for x_chunk in x_flat.split(self.obs_chunk_size, dim=0):  # (C, D)
-            x_sq = (x_chunk ** 2).sum(dim=1, keepdim=True)  # (C, 1)
-            sqdist = (x_sq + obs_sq - 2.0 * x_chunk @ obs.T).clamp_min(0.0)  # (C, L_k)
+        for x_chunk in x_flat.split(self.obs_chunk_size, dim=0):
+            # x_chunk: (C, D)
 
-            dist = torch.sqrt(sqdist + eps)  # (C, L_k)
-            r = F.softplus(dist - self.h)  # (C, L_k)
+            x_sq = (x_chunk ** 2).sum(dim=1, keepdim=True) # (C, 1)
 
-            logits = -self.beta * r  # (C, L_k)
-            cumulative_w = torch.zeros_like(r)  # (C, L_k)
+            sqdist = (
+                x_sq
+                + obs_sq
+                - 2.0 * x_chunk @ obs.T
+                ).clamp_min(0.0) # (C, Lmax)
+
+            dist = torch.sqrt(sqdist + eps) # (C, Lmax)
+
+            r = F.softplus(dist - self.h) # (C, Lmax)
+
+            # Invalid padded observations should contribute nothing.
+            r = r.masked_fill(~mask_2d, 0.0)
+            logits = -self.beta * r
+            logits = logits.masked_fill(~mask_2d, -torch.inf)
+
+            cumulative_w = torch.zeros_like(r) # (C, Lmax)
 
             for _ in range(self.neighbor_order):
-                log_remaining = torch.log1p(-cumulative_w.clamp_max(1.0 - eps))  # (C, L_k)
-                log_w_unnorm = log_remaining + logits  # (C, L_k)
+                log_remaining = torch.log1p(
+                    -cumulative_w.clamp_max(1.0 - eps)) # (C, Lmax)
 
-                w = torch.softmax(log_w_unnorm, dim=1)  # (C, L_k)
+                step_logits = log_remaining + logits
+                step_logits = step_logits.masked_fill(~mask_2d, -torch.inf)
 
-                cumulative_w = cumulative_w + w  # (C, L_k)
+                w = torch.softmax(step_logits, dim=1) # (C, Lmax)
+                w = w.masked_fill(~mask_2d, 0.0)
 
-            U = (cumulative_w * r).sum(dim=1) / self.neighbor_order  # (C,)
+                cumulative_w = cumulative_w + w
 
+            U = (cumulative_w * r).sum(dim=1) / self.neighbor_order # (C,)
             out_chunks.append(U)
 
-        return torch.cat(out_chunks, dim=0).reshape(shape)  # (*,)
+        return torch.cat(out_chunks, dim=0).reshape(shape)
 
-    def attraction_cost(self, xt, t):
-        """Vectorized version of the trajectory-network state cost.
-
-        Args:
-        - xt: (*, T, D) -> particles evaluated at discrete cost times.
-        - t: (T,) -> cost time indexes, between 0 and K-1.
-
-        Returns:
-        - cost: (*, T) -> attraction cost.
+    def attraction_cost(self, xt: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
         """
-        T, D = xt.shape[-2:]
+        xt: (*, T, D)
+        t: (T,), dtype torch.long
+        returns: (*, T)
+        """
+        *batch_shape, T, D = xt.shape
         assert D == self.dim
-
-        t = torch.as_tensor(t, device=xt.device).long()  # (T,)
+        t = torch.as_tensor(t, device=xt.device).long()
         assert t.shape == (T,)
+        assert t.dtype == torch.long
 
-        cost = torch.zeros(xt.shape[:-1], device=xt.device, dtype=xt.dtype)  # (*, T)
-        batch_shape = xt.shape[:-2]  # (*,)
+        # Flatten arbitrary leading batch dims into B
+        xt_flat = xt.reshape(-1, T, D)          # (B, T, D)
 
-        for j in range(T): # T: number of cost times in xt
-            k = int(t[j].item()) # index of obs time
-            xj = xt[..., j, :].reshape(-1, self.dim)  # (B, D)
-            cost[..., j] = self._density_potential_at_time(xj, k).reshape(batch_shape)  # (*,)
+        # Vectorize over time
+        obs = self.y_pad[t]  # (T, Lmax, D)
+        obs_sq = self.y_sq_pad[t]  # (T, Lmax)
+        mask = self.y_mask[t]  # (T, Lmax)
 
-        return cost  # (*, T)
+        costs_flat = self._vmapped_evaluate_over_t(xt_flat, obs, obs_sq, mask)  # (B, T)
+
+        return costs_flat.reshape(*batch_shape, T)
 
     def forward(self, xt, t, cond_sampler=None, imf_train=False):
         """
@@ -1236,3 +1159,5 @@ class TrajNetPotential(torch.nn.Module):
         """
         V = self.amp * self.attraction_cost(xt, t)  # (*, T)
         return V  # (*, T)
+
+        

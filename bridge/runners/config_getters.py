@@ -19,14 +19,14 @@ def worker_init_fn(worker_id):
 
 def get_plotter(runner, args):
     state_cost_tag = getattr(args, COST_NAME)
-    if state_cost_tag in [ZERO, GMM, STUNNEL, VNECK, DRUNKEN_SPIDER, TRAJ_NET]:
+    if state_cost_tag in [ZERO, GMM, STUNNEL, VNECK, DRUNKEN_SPIDER]:
         return AllTimeStateCostPlotter(runner, args)
     elif state_cost_tag == QUADRATIC:
         if args.quad_cost.compute_ground_truth:
             return GaussianSBPlotter(runner, args)
         else:
             return SparseTimeStateCostPlotter(runner, args)
-    elif state_cost_tag == KL_div:
+    elif state_cost_tag == KL_div or state_cost_tag==TRAJ_NET:
         return SparseTimeStateCostPlotter(runner, args)
 
 

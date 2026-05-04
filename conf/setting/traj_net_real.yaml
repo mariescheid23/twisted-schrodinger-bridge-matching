@@ -18,7 +18,7 @@ traj_net:
   y_times: [0.5, 1.0, 1.5]
   ratio_obs: 0.5
   h: 0.1
-  beta: 50.0
+  beta: 100.0
   amp: 1
 
   include_endpoints: False

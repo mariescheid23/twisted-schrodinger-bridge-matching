@@ -384,7 +384,7 @@ class EndPointGaussianPath(torch.nn.Module):
 
 ################################################################################################
 
-def build_loss_fn(gpath, V, discrete_setting=None):
+def build_loss_fn(gpath, V, discrete_setting=None, ratio_iter=1.0):
     if discrete_setting is None:
         def loss_fn(t, xt, ut):
             B, N, T, D = xt.shape
@@ -393,7 +393,7 @@ def build_loss_fn(gpath, V, discrete_setting=None):
             cost_s = V(xt, t, cond_sampler=gpath).view(B, N, T)
             cost_c = 0.5 * (ut ** 2).sum(dim=-1)
             assert cost_s.shape == cost_c.shape == (B, N, T)
-            return (cost_s + cost_c).mean()
+            return (ratio_iter*cost_s + cost_c).mean()
     else:
         def loss_fn(s, xs, ut):
             B, N, T, D = ut.shape
@@ -404,7 +404,7 @@ def build_loss_fn(gpath, V, discrete_setting=None):
             cost_s = V(xs, index_s, cond_sampler=gpath).view(B, N, V.K).sum(dim=-1)
             cost_c = 0.5 * (ut ** 2).sum(dim=-1).mean(dim=-1)
             assert cost_s.shape == cost_c.shape == (B, N)
-            return (cost_s + cost_c).mean()
+            return (ratio_iter*cost_s + cost_c).mean()
 
     return loss_fn
 

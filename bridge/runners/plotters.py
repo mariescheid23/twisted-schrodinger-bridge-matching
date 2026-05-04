@@ -357,7 +357,7 @@ class Plotter(object):
         for j in range(self.plot_num_times):
             plot_2D_scatter(ax, x_plot[j], color=colors_plot[j],projection=self.plot_projection)
         if self.plot_boundary:
-            target_label = r'Target: $\pi_T$' if fb == 'f' else r'Target: $\pi_0$'
+            target_label = r'$\pi_T$' if fb == 'f' else r'$\pi_0$'
             plot_2D_scatter(ax, x_target, marker="x", color='black', label=target_label, projection=self.plot_projection)
         ax.set_title('Full trajectory: direction ' + fb)
         save_fig(im_dir, 'full_traj')
@@ -372,7 +372,7 @@ class Plotter(object):
                 plot_2D_scatter(ax, x_plot[j], color=colors_plot[j],
                                 title=f"Step {j + 1}/{self.plot_num_times}, t={t_plot[j]:.2f}", projection=self.plot_projection)
                 if self.plot_boundary:
-                    target_label = r'Target: $\pi_T$' if fb == 'f' else r'Target: $\pi_0$'
+                    target_label = r'$\pi_T$' if fb == 'f' else r'$\pi_0$'
                     plot_2D_scatter(ax, x_target, marker="x", color='black', label=target_label, projection=self.plot_projection)
                 path = save_fig(im_dir, f"step_{j}")
                 plot_paths.append(path)
@@ -429,7 +429,7 @@ class Plotter(object):
             xt = vi_results["gpath"].sample_xt(torch.linspace(0, self.T, S), N=N)  # (B, N, S, D)
             xt = xt.permute(2, 0, 1, 3).reshape(S, B * N, D)
         for i, x in enumerate(xt):
-            rand_idx = torch.randperm(B * N)[:64]
+            rand_idx = torch.randperm(B * N)[:5]
             plot_2D_scatter(axs[4], x[rand_idx], color=colors[i], s=1, projection=self.plot_projection)
         axs[4].set_title(r"Optimized $X_t$")
 
@@ -553,7 +553,7 @@ class SparseTimeStateCostPlotter(Plotter):
     def plot_state_cost(self, ax, give_label=True):
         colors = get_colors(self.V.K, start=0.2, end=0.8, cmap='cool')
         for i, (t, y) in enumerate(zip(self.V.y_times, self.V.y_list)):
-            label = f'Prior samples: t={t.item():.2f}' if give_label else None
+            label = f't={t.item():.2f}' if give_label else None
             plot_2D_scatter(ax, y, color=colors[i], marker='*', label=label, s=25, alpha=0.5, projection=self.plot_projection)
 
     def compute_path_metrics(self, all_x, all_pred, ts):

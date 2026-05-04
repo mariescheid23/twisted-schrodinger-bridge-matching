@@ -19,7 +19,7 @@ traj_net:
   ratio_obs: 0.5
   h: 0.1
   beta: 100.0
-  amp: 1
+  amp: 10
 
   include_endpoints: False
 

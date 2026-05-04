@@ -38,8 +38,9 @@ def compute_distance_boundary_metrics(x_sample, x_target, target):
     sinkhorn = SamplesLoss("sinkhorn", **SINKHORN_CFG)
     metrics["Sinkhorn_" + target] = sinkhorn(x_sample, x_target).item()
 
-    mmd = MMD_loss()
-    metrics["MMD_" + target] = mmd(x_sample, x_target).item()
+    if x_sample.shape[0]==x_target.shape[0]:
+        mmd = MMD_loss()
+        metrics["MMD_" + target] = mmd(x_sample, x_target).item()
     return metrics
 
 

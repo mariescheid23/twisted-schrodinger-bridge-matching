@@ -79,10 +79,10 @@ class TSBM:
         self.num_iter = (self.len_ds * self.num_epochs) // self.batch_size
         self.loss_param = self.args.loss_param
         self.use_control_variate = self.args.use_control_variate
-        self.use_target_annealing = self.args.use_target_annealing
+        self.use_target_annealing = self.args.use_target_annealing if self.args.spline.vi_loss =="ours" else False
         self.max_iter_annealing = (self.len_ds * min(int(self.args.max_epoch_annealing),
                                                      self.num_epochs)) // self.batch_size
-        self.max_ratio_annealing = self.args.max_ratio_annealing
+        self.max_ratio_annealing = self.args.max_ratio_annealing if self.args.spline.vi_loss =="ours" else 1
         assert 0. <= self.max_ratio_annealing,  'The annealing maximum ratio should be set greater than 0.'
 
         print('Num SGD iterations per Markovian projection training:', self.num_iter)
@@ -463,10 +463,10 @@ class TSBM:
 
         self.save_dls_dict = {}
         self.save_test_init_dl = self.build_dataloader(self.test_init_ds, batch_size=self.test_batch_size,
-                                                       shuffle=False, repeat=False)
+                                                       shuffle=False, repeat=False, drop_last=False)
         self.save_dls_dict["init"] = self.save_test_init_dl
         self.save_test_final_dl = self.build_dataloader(self.test_final_ds, batch_size=self.test_batch_size,
-                                                        shuffle=False, repeat=False)
+                                                        shuffle=False, repeat=False, drop_last=False)
         self.save_dls_dict["final"] = self.save_test_final_dl
 
         self.cache_dl = {"f": None, "b": None}
@@ -491,7 +491,7 @@ class TSBM:
         t_space = ts[index_to_save]
         return t_space
 
-    def build_cache_dataloader(self, forward_or_backward, n, first_it=False, training_stage="finetuning"):
+    def build_cache_dataloader(self, forward_or_backward, n, first_it=False, training_stage="finetuning", ratio_iter=1.0):
         """
         Builds a cache dataloader based on the Reciprocal projection in direction forward_or_backward at iteration n.
         - if first_it : initializes the control points with the linear interpolant
@@ -571,7 +571,7 @@ class TSBM:
             # Create and fit the conditional sampler with spline model == Reciprocal projection
             # nothing happens here in DSBM
             cond_output = self.fit_conditional_sampler(x0, x1, x_t, control_point_times, forward_or_backward, n,
-                                                       first_it, index_batch, training_stage=training_stage)
+                                                       n==1, index_batch, training_stage=training_stage, ratio_iter=ratio_iter)
 
             cond_outputs.append(cond_output)
             if "gamma_xs" in cond_output:
@@ -656,7 +656,7 @@ class TSBM:
         assert training_stage in ["pretraining", "finetuning"]
         self.set_bidir_optimizer_lr(training_stage)
 
-        n = self.checkpoint_it
+        n = 1 if training_stage=="pretraining" else 2
         step = self.step
 
         self.accelerator.print(f"Bidirectional training stage: {training_stage}")
@@ -681,6 +681,10 @@ class TSBM:
         bar_iter = tqdm(range(step, num_iter + 1))
 
         for i in bar_iter:
+            ratio_iter = (
+                min(i / self.max_iter_annealing, self.max_ratio_annealing)
+                if self.use_target_annealing and training_stage == "pretraining"
+                else self.max_ratio_annealing)
             refresh_index = (i - 1) // refresh_every
 
             if training_stage == "finetuning":
@@ -693,10 +697,10 @@ class TSBM:
 
                 if training_stage == "pretraining":
                     # Refresh the independent/SDE initialization alternately from f and b.
-                    self.build_cache_dataloader("f", n, first_it=True, training_stage=training_stage)
+                    self.build_cache_dataloader("f", n, first_it=True, training_stage=training_stage, ratio_iter=ratio_iter)
                 else:
                     # Valentin-style finetuning: one cache refresh, one active direction.
-                    self.build_cache_dataloader( active_fb, n,first_it=False,training_stage=training_stage,)
+                    self.build_cache_dataloader( active_fb, n,first_it=False,training_stage=training_stage,ratio_iter= ratio_iter)
 
                 self.bidir_cache_was_built = True
 
@@ -709,7 +713,7 @@ class TSBM:
                 seed=self.compute_current_step(i, n) * self.accelerator.num_processes + self.accelerator.process_index )
 
             if training_stage == "pretraining":
-                loss, metrics = self.get_balanced_train_loss(training_stage=training_stage, i=i)
+                loss, metrics = self.get_balanced_train_loss(training_stage=training_stage, i=i, ratio_iter=ratio_iter)
             else:
                 fb = active_fb
                 batch = next(self.cache_dl[fb])
@@ -723,7 +727,7 @@ class TSBM:
 
                 sample_direction = "b" if fb == "f" else "f"
 
-                loss, imf_loss_var, target_var = self.get_train_loss(batch, t, fb, sample_direction, s=s, cv_s_times=cv_s_times, coeff_cv_s=coeff_cv_s, ratio_iter=self.max_ratio_annealing,)
+                loss, imf_loss_var, target_var = self.get_train_loss(batch, t, fb, sample_direction, s=s, cv_s_times=cv_s_times, coeff_cv_s=coeff_cv_s, ratio_iter=ratio_iter,)
 
                 metrics = {
                     "fb": fb,
@@ -932,17 +936,19 @@ class TSBM:
 
         cache_refresh_stride = (
             int(self.args.cache_refresh_stride)
-            if first_it
+            if n==1
             else int(getattr(self.args, "finetune_cache_refresh_stride", self.args.cache_refresh_stride))
         )
         refresh_every = max(1, (self.len_ds * cache_refresh_stride) // self.batch_size)
 
         for i in bar_iter:
+            ratio_iter = min(i / self.max_iter_annealing,
+                self.max_ratio_annealing) if self.use_target_annealing and n == 1 else self.max_ratio_annealing
 
             if (i == step) or (i - 1) % refresh_every == 0:
                 # Perform Reciprocal projection at the beginning of the iterations or at a certain refresh stride
                 torch.cuda.empty_cache()
-                self.build_cache_dataloader(forward_or_backward, n, first_it)
+                self.build_cache_dataloader(forward_or_backward, n, first_it, ratio_iter=ratio_iter)
 
             self.net.train()
             if self.use_control_variate:
@@ -974,8 +980,8 @@ class TSBM:
 
             # linear target annealing on the first outer iteration
             # TODO : maybe set max_ratio_annealing outside of annealing, can be always used
-            ratio_iter = min(i / self.max_iter_annealing,
-                             self.max_ratio_annealing) if self.use_target_annealing and n == 1 else self.max_ratio_annealing
+            #ratio_iter = min(i / self.max_iter_annealing,
+                             #self.max_ratio_annealing) if self.use_target_annealing and n == 1 else self.max_ratio_annealing
 
             # compute GSBM loss at the very first outer iteration if needed
             imf_loss, imf_loss_var, target_var = self.get_train_loss(batch, t, forward_or_backward, sample_direction,
@@ -1112,7 +1118,7 @@ class TSBM:
                        return_sq_errors=False,):
         raise NotImplementedError
 
-    def get_balanced_train_loss(self, training_stage, i):
+    def get_balanced_train_loss(self, training_stage, i, ratio_iter=1):
         assert training_stage in ["pretraining", "finetuning"]
 
         if training_stage == "pretraining":
@@ -1136,11 +1142,6 @@ class TSBM:
             cv_s_times_f = cv_s_times_b = None
             coeff_cv_s_f = coeff_cv_s_b = None
 
-        ratio_iter = (
-            min(i / self.max_iter_annealing, self.max_ratio_annealing)
-            if self.use_target_annealing and training_stage == "pretraining"
-            else self.max_ratio_annealing)
-
         loss_f, var_f, target_var_f = self.get_train_loss(batch_f, t_f,"f","b", s=s_f,cv_s_times=cv_s_times_f,coeff_cv_s=coeff_cv_s_f, ratio_iter=ratio_iter, )
 
         loss_b, var_b, target_var_b = self.get_train_loss(batch_b,t_b, "b", "f", s=s_b,cv_s_times=cv_s_times_b,coeff_cv_s=coeff_cv_s_b, ratio_iter=ratio_iter,)
@@ -1160,7 +1161,7 @@ class TSBM:
         return loss, metrics
 
 
-    def fit_conditional_sampler(self, x0, x1, x_t, control_point_times, forward_or_backward, n, first_it, index_batch, training_stage="finetuning"):
+    def fit_conditional_sampler(self, x0, x1, x_t, control_point_times, forward_or_backward, n, first_it, index_batch, training_stage="finetuning", ratio_iter=1.0):
         raise NotImplementedError
 
     def get_conditional_dataset(self, cond_outputs):
@@ -1186,7 +1187,7 @@ class DSBM(TSBM):
         # Build Langevin sampler
         self.langevin = Twisted_BM_ZeroCost(self.T, self.sigma, self.shape_x, self.loss_param, self.device)
 
-    def fit_conditional_sampler(self, x0, x1, x_t, control_point_times, fb, n, first_it, index_batch, training_stage="finetuning"):
+    def fit_conditional_sampler(self, x0, x1, x_t, control_point_times, fb, n, first_it, index_batch, training_stage="finetuning", ratio_iter=1.0):
         """
         Performs the training of the Reciprocal projection (nothing here).
 
@@ -1433,7 +1434,7 @@ class TSBM_Spline(TSBM):
 
         return z_t, z_s, z_cv_s
 
-    def fit_conditional_sampler(self, x0, x1, x_t, control_point_times, fb, n, first_it, index_batch, training_stage="finetuning"):
+    def fit_conditional_sampler(self, x0, x1, x_t, control_point_times, fb, n, first_it, index_batch, training_stage="finetuning", ratio_iter=1.0):
         """
         Computes an empirical estimator of the Markovian projection loss.
 
@@ -1474,7 +1475,7 @@ class TSBM_Spline(TSBM):
         gpath.train()
 
         # Optimize the spline
-        loss_fn = gpath_lib.build_loss_fn(gpath=gpath, V=self.V, discrete_setting=self.discrete_cfg)
+        loss_fn = gpath_lib.build_loss_fn(gpath=gpath, V=self.V, discrete_setting=self.discrete_cfg, ratio_iter=ratio_iter)
 
         with torch.enable_grad():
             vi_fb = "both" if training_stage == "pretraining" and self.use_bidir else fb

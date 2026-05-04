@@ -285,8 +285,7 @@ class Twisted_BM_GeneralCost(Twisted_BM):
                                t=s.squeeze(-1),
                                cond_sampler=cond_sampler,
                                imf_train=True)
-            #cost_eval.sum().backward()
-            grad_cost = torch.autograd.grad(cost_eval.sum(),  z_s_inp, create_graph=False, retain_graph=False,  )[0]
+            grad_cost = torch.autograd.grad(cost_eval.sum(),  z_s_inp, create_graph=False, retain_graph=False,  )[0] 
             assert x0.shape == x1.shape == z_t.shape == grad_cost.shape
             grad_cost = grad_cost.detach()
             if cv_net is not None:

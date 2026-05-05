@@ -16,8 +16,8 @@ spline:
   optim: adam                     # adam or sgd (adam works better in practice)
   T: 100                          # number of timesteps sampled on (0,T)
   N: 4                            # number of trajs per couplings
-  nitr: 50                       # number of optimization steps
-  nitr_first_it: 250              # number of optimization steps for the very first f/b Reciprocal projection
+  nitr: 200                       # number of optimization steps
+  nitr_first_it: 1500              # number of optimization steps for the very first f/b Reciprocal projection
   lr_mean: 0.1                    # lr of mean spline
   lr_gamma: 0.1                   # lr of gamma spline
   momentum: 0.0                   # mSGD

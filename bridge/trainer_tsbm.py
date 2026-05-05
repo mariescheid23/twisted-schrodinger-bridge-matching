@@ -571,7 +571,7 @@ class TSBM:
             # Create and fit the conditional sampler with spline model == Reciprocal projection
             # nothing happens here in DSBM
             cond_output = self.fit_conditional_sampler(x0, x1, x_t, control_point_times, forward_or_backward, n,
-                                                       n==1, index_batch, training_stage=training_stage, ratio_iter=ratio_iter)
+                                                       first_it, index_batch, training_stage=training_stage, ratio_iter=ratio_iter)
 
             cond_outputs.append(cond_output)
             if "gamma_xs" in cond_output:
@@ -697,10 +697,10 @@ class TSBM:
 
                 if training_stage == "pretraining":
                     # Refresh the independent/SDE initialization alternately from f and b.
-                    self.build_cache_dataloader("f", n, first_it=True, training_stage=training_stage, ratio_iter=ratio_iter)
+                    self.build_cache_dataloader("f", n, first_it=True, training_stage=training_stage, ratio_iter=1.0)
                 else:
                     # Valentin-style finetuning: one cache refresh, one active direction.
-                    self.build_cache_dataloader( active_fb, n,first_it=False,training_stage=training_stage,ratio_iter= ratio_iter)
+                    self.build_cache_dataloader( active_fb, n,first_it=False,training_stage=training_stage,ratio_iter= 1.0)
 
                 self.bidir_cache_was_built = True
 
@@ -948,7 +948,7 @@ class TSBM:
             if (i == step) or (i - 1) % refresh_every == 0:
                 # Perform Reciprocal projection at the beginning of the iterations or at a certain refresh stride
                 torch.cuda.empty_cache()
-                self.build_cache_dataloader(forward_or_backward, n, first_it, ratio_iter=ratio_iter)
+                self.build_cache_dataloader(forward_or_backward, n, first_it, ratio_iter=1.0)
 
             self.net.train()
             if self.use_control_variate:

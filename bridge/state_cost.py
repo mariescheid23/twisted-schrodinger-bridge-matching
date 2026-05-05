@@ -116,7 +116,7 @@ class QuadraticStateCost(torch.nn.Module):
         """
         (T, D) = xt.shape[-2:]
         assert t.shape == (T,)
-        #assert self.attr > 0
+        # assert self.attr > 0
 
         V = self.attr * self.attraction_cost(xt, t)
 
@@ -164,7 +164,7 @@ class CrowdNavStateCost(torch.nn.Module):
         cost: (*, T)
         """
         (T, D) = xt.shape[-2:]
-        assert t.shape == (T,) # and D == 2
+        assert t.shape == (T,)  # and D == 2
         assert self.obs > 0
 
         V = self.obs * self.obstacle_cost(xt)
@@ -229,10 +229,10 @@ def obstacle_cost_drunken_spider(xt):
     )
 
 
-#def obstacle_cfg_gmm():
-    #centers = [[6, 6], [6, -6], [-6, -6]]
-    #radius = 1.5
-    #return centers, radius
+# def obstacle_cfg_gmm():
+# centers = [[6, 6], [6, -6], [-6, -6]]
+# radius = 1.5
+# return centers, radius
 
 def obstacle_cfg_gmm(dim=2):
     base_centers = [[6., 6.], [6., -6.], [-6., -6.]]
@@ -245,22 +245,21 @@ def obstacle_cfg_gmm(dim=2):
     return centers
 
 
-#def obstacle_cfg_stunnel():
-    #a, b, c = 20, 1, 90
-    #centers = [[5, 6], [-5, -6]]
-    #return a, b, c, centers
+# def obstacle_cfg_stunnel():
+# a, b, c = 20, 1, 90
+# centers = [[5, 6], [-5, -6]]
+# return a, b, c, centers
 
 def obstacle_cfg_stunnel(dim=2):
     a, b, c = 20, 1, 90
     if dim == 2:
         centers = [[5., 6.], [-5., -6.]]  # old 2D behavior
-    #elif dim==5:
-        #centers=[[5,6,0,0,0], [-5,-6,0,0,0]]
+    # elif dim==5:
+    # centers=[[5,6,0,0,0], [-5,-6,0,0,0]]
     else:
-        centers = [[5.]*(dim-1) + [6.] , [-5.]*(dim-1) + [-6.] ]
+        centers = [[5.] * (dim - 1) + [6.], [-5.] * (dim - 1) + [-6.]]
 
     return a, b, c, centers
-
 
 
 def obstacle_cfg_vneck():
@@ -271,7 +270,7 @@ def obstacle_cfg_vneck():
 
 def obstacle_cost_gmm_old(xt):
     Bs, D = xt.shape[:-1], xt.shape[-1]
-    #assert D == 2
+    # assert D == 2
     xt = xt.reshape(-1, xt.shape[-1])
 
     batch_xt = xt.shape[0]
@@ -291,13 +290,14 @@ def obstacle_cost_gmm_old(xt):
     cost3 = F.softplus(100 * (radius - dist3), beta=1, threshold=20)
     return (cost1 + cost2 + cost3).reshape(*Bs)
 
-def obstacle_cost_gmm( xt, mult_const=1000.0, scale_x=1.5,scale_y=1.5,   radius=1.5,width_mult=1.0, ):
+
+def obstacle_cost_gmm(xt, mult_const=1000.0, scale_x=1.5, scale_y=1.5, radius=1.5, width_mult=1.0, ):
     shape_batch, D = xt.shape[:-1], xt.shape[-1]
 
     centers = obstacle_cfg_gmm(D)
     centers = torch.as_tensor(centers, dtype=xt.dtype, device=xt.device)
 
-    if D==2:
+    if D == 2:
         amp = mult_const / (2.0 * math.pi * scale_x * scale_y)
 
         cost = xt.new_zeros(shape_batch)
@@ -352,7 +352,7 @@ def obstacle_cost_stunnel(xt, beta=1.0, threshold=20.):
     a, b, c, centers = obstacle_cfg_stunnel()
 
     Bs, D = xt.shape[:-1], xt.shape[-1]
-    #assert D == 2
+    # assert D == 2
 
     _xt = xt.reshape(-1, D)
     x, y = _xt[:, 0], _xt[:, 1]
@@ -368,13 +368,14 @@ def obstacle_cost_stunnel(xt, beta=1.0, threshold=20.):
     cost = (c1 + c2).reshape(*Bs)
     return cost
 
-def obstacle_cost_stunnel_mog(xt, mult_const=1000., scale_x=2.0, scale_y=8.0,width_mult=1.0, ):
+
+def obstacle_cost_stunnel_mog(xt, mult_const=1000., scale_x=2.0, scale_y=8.0, width_mult=1.0, ):
     shape_batch, D = xt.shape[:-1], xt.shape[-1]
 
     _, _, _, centers = obstacle_cfg_stunnel(D)
     centers = torch.as_tensor(centers, dtype=xt.dtype, device=xt.device)
 
-    if D==2:
+    if D == 2:
         amp = mult_const / (2.0 * math.pi * scale_x * scale_y)
 
         cost = xt.new_zeros(shape_batch)
@@ -401,7 +402,7 @@ def obstacle_cost_stunnel_mog(xt, mult_const=1000., scale_x=2.0, scale_y=8.0,wid
 
         dim_scale = math.sqrt(D / 2.0)
         return dim_scale * amp * cost
-    else: 
+    else:
         amp = mult_const / (2.0 * math.pi * scale_x * scale_y)
 
         sx = scale_x * width_mult
@@ -424,7 +425,7 @@ def obstacle_cost_stunnel_mog(xt, mult_const=1000., scale_x=2.0, scale_y=8.0,wid
         return amp * cost.reshape(*shape_batch)
 
 
-def obstacle_cost_vneck(xt, mult_const=1.0, margin_scale=5.0, inside_scale=5.0, beta=5.0,):
+def obstacle_cost_vneck(xt, mult_const=1.0, margin_scale=5.0, inside_scale=5.0, beta=5.0, ):
     """
     xt: (*, D) -> (*,)
 
@@ -436,7 +437,7 @@ def obstacle_cost_vneck(xt, mult_const=1.0, margin_scale=5.0, inside_scale=5.0, 
     shape_batch, D = xt.shape[:-1], xt.shape[-1]
     c_sq, coef = obstacle_cfg_vneck()
 
-    if D==2:
+    if D == 2:
         x_sq = xt[..., :D - 1].square().mean(dim=-1)
         transverse_sq = xt[..., -1].square()
 
@@ -449,7 +450,7 @@ def obstacle_cost_vneck(xt, mult_const=1.0, margin_scale=5.0, inside_scale=5.0, 
 
         dim_scale = math.sqrt(D - 1.0)
         return dim_scale * mult_const * (boundary_cost + inside_cost).reshape(*shape_batch)
-    else: 
+    else:
         opening_sq = xt[..., :D - 1].square().mean(dim=-1)
         transverse_sq = xt[..., -1].square()
 
@@ -458,15 +459,15 @@ def obstacle_cost_vneck(xt, mult_const=1.0, margin_scale=5.0, inside_scale=5.0, 
         boundary_cost = torch.exp(-0.5 * (margin / margin_scale).square())
         positive_margin = F.softplus(margin, beta=beta, threshold=20)
         inside_cost = torch.expm1(positive_margin / inside_scale)
-        dim_scale= D-1.0
+        dim_scale = D - 1.0
 
         return dim_scale * mult_const * (boundary_cost + inside_cost).reshape(*shape_batch)
 
 
 # INTERACTION cost functions: BATCHED versions (Markovian projection)
 
-def batch_entropy_cost_wrong(xt, t, 
-cond_sampler, S, stabilize=True):
+def batch_entropy_cost_wrong(xt, t,
+                             cond_sampler, S, stabilize=True):
     """
     Args:
     - xt: (B*S, D)
@@ -509,6 +510,7 @@ cond_sampler, S, stabilize=True):
     assert not torch.isnan(log_pt).any()
     assert log_pt.shape == (BS,)
     return log_pt
+
 
 def batch_entropy_cost(xt, t, cond_sampler, S, stabilize=True):
     """
@@ -556,26 +558,25 @@ def batch_entropy_cost(xt, t, cond_sampler, S, stabilize=True):
             f"xt.shape={tuple(xt.shape)}, t.shape={tuple(t.shape)}."
         )
 
-    #normals = Normal(
-        #mean_t,
-        #gamma_t.expand(-1, -1, D),
-    #)
-    #indep_normals = Independent(normals, 1)
+    # normals = Normal(
+    # mean_t,
+    # gamma_t.expand(-1, -1, D),
+    # )
+    # indep_normals = Independent(normals, 1)
 
-    #x_eval = x_flat.unsqueeze(0).expand(B, -1, -1)
-    #log_pt_01 = indep_normals.log_prob(x_eval)
+    # x_eval = x_flat.unsqueeze(0).expand(B, -1, -1)
+    # log_pt_01 = indep_normals.log_prob(x_eval)
 
-    #if stabilize:
-        #log_pt = torch.logsumexp(log_pt_01 - math.log(B), dim=0)
-    #else:
-        #log_pt = log_pt_01.exp().mean(dim=0).log()
-    log_pt = chunked_mixture_log_prob(x_flat.unsqueeze(0), mean_t, gamma_t, chunk_size=64,).squeeze(0)
+    # if stabilize:
+    # log_pt = torch.logsumexp(log_pt_01 - math.log(B), dim=0)
+    # else:
+    # log_pt = log_pt_01.exp().mean(dim=0).log()
+    log_pt = chunked_mixture_log_prob(x_flat.unsqueeze(0), mean_t, gamma_t, chunk_size=64, ).squeeze(0)
 
     assert not torch.isnan(log_pt).any()
     assert log_pt.shape == (M,)
 
     return log_pt.reshape(out_shape)
-
 
 
 def batch_congestion_cost(xt, t, cond_sampler, S):
@@ -622,6 +623,7 @@ def entropy_cost(xt, t, cond_sampler, std=0.2, stabilize=True):
         # KL loss evaluation : we do not have a conditional sampler object
         return est_entropy_cost(xt, std, stabilize)
 
+
 def chunked_mixture_log_prob(x, mean, gamma, chunk_size=128):
     # x: (M, T, D)
     # mean: (B, T, D)
@@ -635,15 +637,16 @@ def chunked_mixture_log_prob(x, mean, gamma, chunk_size=128):
         mean_c = mean[start:start + chunk_size]
         gamma_c = gamma[start:start + chunk_size].clamp_min(1e-12)
 
-        diff = x.unsqueeze(1) - mean_c.unsqueeze(0)      # (M, C, T, D)
+        diff = x.unsqueeze(1) - mean_c.unsqueeze(0)  # (M, C, T, D)
         sq = (diff.square() / gamma_c.unsqueeze(0).square()).sum(-1)
         log_det = D * torch.log(gamma_c.squeeze(-1)).unsqueeze(0)
         log_prob = -0.5 * (D * log_2pi + sq) - log_det  # (M, C, T)
 
-        chunk_lse = torch.logsumexp(log_prob, dim=1)    # (M, T)
+        chunk_lse = torch.logsumexp(log_prob, dim=1)  # (M, T)
         running = chunk_lse if running is None else torch.logaddexp(running, chunk_lse)
 
     return running - math.log(B)
+
 
 def spline_entropy_cost(xt, t, spline_sampler, stabilize=True):
     """
@@ -668,26 +671,26 @@ def spline_entropy_cost(xt, t, spline_sampler, stabilize=True):
     assert mean_t.shape == (B, T, D)
     assert gamma_t.shape == (B, T, 1)
 
-    #normals = Normal(
-        #mean_t.reshape(B * T, D),
-        #gamma_t.reshape(B * T, 1) * torch.ones(B * T, D, device=spline_sampler.device),
-    #)
-    #indep_normals = Independent(normals, 1)
+    # normals = Normal(
+    # mean_t.reshape(B * T, D),
+    # gamma_t.reshape(B * T, 1) * torch.ones(B * T, D, device=spline_sampler.device),
+    # )
+    # indep_normals = Independent(normals, 1)
 
     # evaluate log-prob of all `B*N` samples at each timestep w.r.t. `B` Gaussians
-    #xxt = xt.unsqueeze(2).expand(-1, -1, B, -1, -1)
-    #assert xxt.shape == (B, N, B, T, D)
+    # xxt = xt.unsqueeze(2).expand(-1, -1, B, -1, -1)
+    # assert xxt.shape == (B, N, B, T, D)
 
-    #log_pt_01 = indep_normals.log_prob(xxt.reshape(B * N, B * T, D)).reshape(B * N, B, T)
+    # log_pt_01 = indep_normals.log_prob(xxt.reshape(B * N, B * T, D)).reshape(B * N, B, T)
     # B*N : all xt, B : nb of couplings, T: nb of timesteps
 
-    #if stabilize:
-        #log_pt = torch.logsumexp(log_pt_01 - math.log(B), dim=1).reshape(B, N, T)
-    #else:
-        #pt = log_pt_01.exp().mean(dim=1)  # (B*N, T)
-        #log_pt = pt.log().reshape(B, N, T)
+    # if stabilize:
+    # log_pt = torch.logsumexp(log_pt_01 - math.log(B), dim=1).reshape(B, N, T)
+    # else:
+    # pt = log_pt_01.exp().mean(dim=1)  # (B*N, T)
+    # log_pt = pt.log().reshape(B, N, T)
 
-    log_pt = chunked_mixture_log_prob( xt.reshape(B * N, T, D), mean_t, gamma_t, chunk_size=64,).reshape(B, N, T)
+    log_pt = chunked_mixture_log_prob(xt.reshape(B * N, T, D), mean_t, gamma_t, chunk_size=64, ).reshape(B, N, T)
 
     assert not torch.isnan(log_pt).any()
     assert log_pt.shape == (B, N, T)
@@ -776,10 +779,10 @@ class KLStateCost(torch.nn.Module):
     pointwise KL decomposition log p_t(x) - log mu_k(x).
     """
 
-    def __init__(self, dim, t_final, kernel_std=None, y_times=None, device=None, data_path=None, obs_list=None, 
-                 attr=1.0, ent=0.0, cgst=0.0, num_s_per_t=1, max_points_per_time=None, obs_chunk_size=1024, seed=0, 
-                 include_constants=True, obs_keys=None, cost_std=None,  y_cfg=None, ):
-        
+    def __init__(self, dim, t_final, kernel_std=None, y_times=None, device=None, data_path=None, obs_list=None,
+                 attr=1.0, ent=0.0, cgst=0.0, num_s_per_t=1, max_points_per_time=None, obs_chunk_size=1024, seed=0,
+                 include_constants=True, obs_keys=None, cost_std=None, y_cfg=None, ):
+
         super().__init__()
         self.dim = int(dim)
         self.t_final = float(t_final)
@@ -897,7 +900,8 @@ class KLStateCost(torch.nn.Module):
             if t.numel() == 1:
                 t = t.expand(n)
             elif t.numel() != n:
-                raise ValueError("For xt with shape (N, D), t must be scalar, length 1, " f"or length N. Got xt.shape={tuple(xt.shape)}, t.shape={tuple(t.shape)}." )
+                raise ValueError(
+                    "For xt with shape (N, D), t must be scalar, length 1, " f"or length N. Got xt.shape={tuple(xt.shape)}, t.shape={tuple(t.shape)}.")
 
             if torch.any((t < 0) | (t >= self.K)):
                 raise ValueError(f"Discrete KL snapshot indexes must be in [0, {self.K - 1}].")
@@ -910,11 +914,11 @@ class KLStateCost(torch.nn.Module):
 
         # Case 2: explicit cost-time axis.
         if xt.ndim < 3:
-            raise ValueError( f"Expected xt to have shape (N, D) or (..., K_eval, D), got {tuple(xt.shape)}." )
+            raise ValueError(f"Expected xt to have shape (N, D) or (..., K_eval, D), got {tuple(xt.shape)}.")
 
         K_eval, D = xt.shape[-2:]
         if D != self.dim:
-            raise ValueError(f"Expected last dimension D={self.dim}, got xt.shape={tuple(xt.shape)}." )
+            raise ValueError(f"Expected last dimension D={self.dim}, got xt.shape={tuple(xt.shape)}.")
 
         if t.numel() != K_eval:
             raise ValueError(
@@ -935,7 +939,6 @@ class KLStateCost(torch.nn.Module):
             out[..., j] = self._neg_log_mu(xj, self.y_list[k]).reshape(batch_shape)
 
         return out
-
 
     def forward(self, xt, t, cond_sampler=None, imf_train=False):
         V = self.attr * self.attraction_cost(xt, t)
@@ -964,7 +967,7 @@ class TrajNetPotential(torch.nn.Module):
     def __init__(self, dim, t_final, h=0.1, beta=1, device=None, data_path=None, obs_list=None,
                  y_cfg=None, y_times=None, obs_keys=None, include_endpoints=True,
                  ratio_obs=None, obs_chunk_size=8192, seed=0,
-                 amp=1, neighbor_order=4):
+                 weight=1., neighbor_order=4):
 
         super().__init__()
 
@@ -974,7 +977,7 @@ class TrajNetPotential(torch.nn.Module):
 
         self.beta = float(beta)
         self.h = float(h)
-        self.amp = float(amp)
+        self.weight = float(weight)
         self.ratio_obs = ratio_obs
         self.obs_chunk_size = int(obs_chunk_size)
         self.neighbor_order = int(neighbor_order)
@@ -987,32 +990,32 @@ class TrajNetPotential(torch.nn.Module):
 
         rng = np.random.default_rng(seed)
 
-        self.y_list = []     # list of K tensors, each (L_k, D), kept on CPU
-        for y in raw_list:
+        y_list = []  # build a list of K arrays, each (L_k, D), kept on CPU
+        for k, y in enumerate(raw_list):
             y_np = y.detach().cpu().numpy() if isinstance(y, torch.Tensor) else np.asarray(y)
             y_np = y_np.astype(np.float32)  # (L_k, D)
 
-            if ratio_obs is not None:
+            if (ratio_obs is not None) and (k not in [0, self.K - 1]):
+                # - we keep all samples from the boundary marginals
+                # - we only keep ratio_obs% of the samples from the intermediate marginals
                 n_obs = int(y_np.shape[0] * float(ratio_obs))
                 idx = rng.choice(y_np.shape[0], size=n_obs, replace=False)  # (n_obs,)
                 y_np = y_np[idx]  # (n_obs, D)
 
             y_cpu = torch.from_numpy(y_np)  # (L_k, D)
-            self.y_list.append(y_cpu)
+            y_list.append(y_cpu)
 
-        # y_list is a Python list of tensors:
-        # y_list[k]: (L_k, D)
-        K = len(self.y_list)
-        Lmax = max(y.shape[0] for y in self.y_list)
+        # y_list is a Python list of numpy arrays with y_list[k]: (L_k, D)
+        # -> we turn it into a tensor of shape (K, L_max, D) where Lmax = max_k L_k, with appropriate masking
+        Lmax = max(y.shape[0] for y in y_list)  # max length among y_list
 
-        dtype = self.y_list[0].dtype
-        self.device = device if device is not None else self.y_list[0].device
+        dtype = y_list[0].dtype
 
-        y_pad = torch.zeros(K, Lmax, self.dim, dtype=dtype, device=self.device)
-        y_sq_pad = torch.zeros(K, Lmax, dtype=dtype, device=self.device)
-        y_mask = torch.zeros(K, Lmax, dtype=torch.bool, device=self.device)
+        y_pad = torch.zeros(self.K, Lmax, self.dim, dtype=dtype, device=self.device)
+        y_sq_pad = torch.zeros(self.K, Lmax, dtype=dtype, device=self.device)
+        y_mask = torch.zeros(self.K, Lmax, dtype=torch.bool, device=self.device)
 
-        for k, y in enumerate(self.y_list):
+        for k, y in enumerate(y_list):
             L_k = y.shape[0]
             y = y.to(device=self.device, dtype=dtype)
 
@@ -1020,14 +1023,15 @@ class TrajNetPotential(torch.nn.Module):
             y_sq_pad[k, :L_k] = (y ** 2).sum(dim=-1)
             y_mask[k, :L_k] = True
 
-        self.register_buffer("y_pad", y_pad)          # (K, Lmax, D)
-        self.register_buffer("y_sq_pad", y_sq_pad)    # (K, Lmax)
-        self.register_buffer("y_mask", y_mask)        # (K, Lmax)
+        self.register_buffer("y_pad", y_pad)  # (K, Lmax, D) : O whenever not used
+        self.register_buffer("y_sq_pad", y_sq_pad)  # (K, Lmax) : O whenever not used
+        self.register_buffer("y_mask", y_mask)  # (K, Lmax) : False whenever not used
 
-        self._vmapped_evaluate_over_t = torch.vmap(
-                    self._density_potential_at_time,
-                    in_dims=(1, 0,0,0),
-                    out_dims=1,
+        # batched version of _compute_density_potential_at_fixed_time wrt time inputs
+        self.batched_density_potential_at_fixed_time = torch.vmap(
+            self._compute_density_potential_at_fixed_time,
+            in_dims=(1, 0, 0, 0),
+            out_dims=1,
         )
 
     def _load_snapshots(self, data_path, obs_list, obs_keys, y_cfg, seed):
@@ -1041,6 +1045,8 @@ class TrajNetPotential(torch.nn.Module):
         files = list(payload.files)
 
         if obs_keys is not None:
+            # in single-cell, we are expected to be here, CHECK
+            print('WE ARE HERE')
             keys = [str(k) for k in obs_keys]
             return [payload[k] for k in keys]
 
@@ -1067,84 +1073,88 @@ class TrajNetPotential(torch.nn.Module):
 
         return raw_list
 
-    def _density_potential_at_time(self, x, obs, obs_sq, mask_k, eps=1e-6):
+    def _compute_density_potential_at_fixed_time(self, x, obs, obs_sq, mask_k, eps=1e-6):
         """
-        x: (..., D), typically (B, D)
-        k: scalar long tensor
-        returns: x.shape[:-1]
+        Args
+            x: (*, D), input
+            obs: (Lmax, D), saved observations
+            obs_sq: (Lmax,), saved sq norms of observations
+            mask_k: (Lmax,), saved masks for observations
+
+        Returns:
+            out: (*,), potential evaluated at x with respect to obs
         """
         shape = x.shape[:-1]
-        x_flat = x.reshape(-1, self.dim) # (B, D)
+        x_flat = x.reshape(-1, self.dim)  # (B, D)
 
         # Tensor indexing by scalar tensor k is vmap-compatible.
-        obs = obs.to(dtype=x_flat.dtype)  # (Lmax, D)
-        obs_sq = obs_sq.to(dtype=x_flat.dtype)  # (Lmax,)
+        # obs = obs.to(dtype=x_flat.dtype)  # (Lmax, D)
+        # obs_sq = obs_sq.to(dtype=x_flat.dtype)  # (Lmax,)
 
-        obs_sq = obs_sq.unsqueeze(0) # (1, Lmax)
-        mask_2d = mask_k.unsqueeze(0) # (1, Lmax)
+        obs_sq = obs_sq.unsqueeze(0)  # (1, Lmax)
+        mask_2d = mask_k.unsqueeze(0)  # (1, Lmax)
 
         out_chunks = []
 
         for x_chunk in x_flat.split(self.obs_chunk_size, dim=0):
             # x_chunk: (C, D)
 
-            x_sq = (x_chunk ** 2).sum(dim=1, keepdim=True) # (C, 1)
+            x_sq = (x_chunk ** 2).sum(dim=1, keepdim=True)  # (C, 1)
 
             sqdist = (
-                x_sq
-                + obs_sq
-                - 2.0 * x_chunk @ obs.T
-                ).clamp_min(0.0) # (C, Lmax)
+                    x_sq
+                    + obs_sq
+                    - 2.0 * x_chunk @ obs.T
+            ).clamp_min(0.0)  # (C, Lmax)
 
-            dist = torch.sqrt(sqdist + eps) # (C, Lmax)
+            dist = torch.sqrt(sqdist + eps)  # (C, Lmax)
 
-            r = F.softplus(dist - self.h) # (C, Lmax)
+            r = F.softplus(dist - self.h)  # (C, Lmax)
 
             # Invalid padded observations should contribute nothing.
             r = r.masked_fill(~mask_2d, 0.0)
             logits = -self.beta * r
             logits = logits.masked_fill(~mask_2d, -torch.inf)
 
-            cumulative_w = torch.zeros_like(r) # (C, Lmax)
+            cumulative_w = torch.zeros_like(r)  # (C, Lmax)
 
             for _ in range(self.neighbor_order):
                 log_remaining = torch.log1p(
-                    -cumulative_w.clamp_max(1.0 - eps)) # (C, Lmax)
+                    -cumulative_w.clamp_max(1.0 - eps))  # (C, Lmax)
 
                 step_logits = log_remaining + logits
                 step_logits = step_logits.masked_fill(~mask_2d, -torch.inf)
 
-                w = torch.softmax(step_logits, dim=1) # (C, Lmax)
+                w = torch.softmax(step_logits, dim=1)  # (C, Lmax)
                 w = w.masked_fill(~mask_2d, 0.0)
 
                 cumulative_w = cumulative_w + w
 
-            U = (cumulative_w * r).sum(dim=1) / self.neighbor_order # (C,)
+            U = (cumulative_w * r).sum(dim=1) / self.neighbor_order  # (C,)
             out_chunks.append(U)
 
         return torch.cat(out_chunks, dim=0).reshape(shape)
 
-    def attraction_cost(self, xt: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
+    def attraction_cost(self, xt: torch.Tensor, t_index: torch.Tensor) -> torch.Tensor:
         """
         xt: (*, T, D)
-        t: (T,), dtype torch.long
+        t_index: (T,)
         returns: (*, T)
         """
         *batch_shape, T, D = xt.shape
         assert D == self.dim
-        t = torch.as_tensor(t, device=xt.device).long()
-        assert t.shape == (T,)
-        assert t.dtype == torch.long
+        assert t_index.shape == (T,)
+        assert t_index.dtype == torch.long
 
         # Flatten arbitrary leading batch dims into B
-        xt_flat = xt.reshape(-1, T, D)          # (B, T, D)
+        xt_flat = xt.reshape(-1, T, D)  # (B, T, D)
 
         # Vectorize over time
-        obs = self.y_pad[t]  # (T, Lmax, D)
-        obs_sq = self.y_sq_pad[t]  # (T, Lmax)
-        mask = self.y_mask[t]  # (T, Lmax)
+        obs = self.y_pad[t_index]  # (T, Lmax, D)
+        obs_sq = self.y_sq_pad[t_index]  # (T, Lmax)
+        mask = self.y_mask[t_index]  # (T, Lmax)
 
-        costs_flat = self._vmapped_evaluate_over_t(xt_flat, obs, obs_sq, mask)  # (B, T)
+        costs_flat = self.batched_density_potential_at_fixed_time(xt_flat, obs, obs_sq, mask)  # (B, T)
 
         return costs_flat.reshape(*batch_shape, T)
 
@@ -1152,12 +1162,26 @@ class TrajNetPotential(torch.nn.Module):
         """
         Args:
         - xt: (*, T, D)
-        - t: (T,) -> cost time indexes, not continuous times.
+        - t: (T,) : continuous times
 
         Returns:
         - V: (*, T)
         """
-        V = self.amp * self.attraction_cost(xt, t)  # (*, T)
-        return V  # (*, T)
+        # get the indexes and times after & before t
+        t_index_after = torch.searchsorted(self.y_times, t, right=True)
+        t_index_before = t_index_after - 1
+        t_index_after, t_index_before = t_index_after.long(), t_index_before.long()  # (T,)
+        t_times_after = self.y_times[t_index_after]  # (T,)
+        t_times_before = self.y_times[t_index_before]  # (T,)
 
-        
+        # compute the state cost after & before t
+        V_before = self.weight * self.attraction_cost(xt, t_index_before)  # (*, T)
+        V_after = self.weight * self.attraction_cost(xt, t_index_after)  # (*, T)
+
+        # compute the linear combination
+        coeff_before = (t_times_after - t) / (t_index_after - t_times_before)  # (T,)
+        coeff_after = (t - t_times_before) / (t_index_after - t_times_before)  # (T,)
+
+        out = coeff_before * V_before + coeff_after * V_after  # (*,T)
+
+        return out

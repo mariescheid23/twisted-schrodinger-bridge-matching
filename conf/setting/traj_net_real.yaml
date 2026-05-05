@@ -14,14 +14,15 @@ dataset:
 
 traj_net:
   data_path: ${dataset.npz_path}
-  obs_keys: [1, 2, 3]     # middle days only
-  y_times: [0.5, 1.0, 1.5]
-  ratio_obs: 0.5
+  obs_keys: [0, 1, 2, 3, 4]     # middle days + boundary days
+  y_times: [0., 0.5, 1.0, 1.5, 2.] # here, T=2
+  ratio_obs: 0.25 # only applicable on middle days
+  neighbor_order: 5
   h: 0.1
   beta: 100.0
-  amp: 10
+  weight: 10
 
-  include_endpoints: False
+  include_endpoints: True
 
   obs_chunk_size: 8192
 

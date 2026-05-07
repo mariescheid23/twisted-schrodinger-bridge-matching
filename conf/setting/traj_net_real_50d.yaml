@@ -1,0 +1,35 @@
+# @package _global_
+
+setting_name: traj_net_real_50d
+cost_name: traj_net
+dim: 50
+
+dataset:
+  load_data: True
+  data_name: eb_npz
+  npz_path: ...
+  boundary_keys: [0, 4]   # replace 4 by your last day key
+  dataset_size: 2048
+  test_dataset_size: 2048
+
+traj_net:
+  data_path: ${dataset.npz_path}
+  obs_keys: [0, 1, 2, 3, 4]     # middle days + boundary days
+  y_times: [0., 0.5, 1.0, 1.5, 2.] # here, T=2
+  ratio_obs: 0.25 # only applicable on middle days
+  neighbor_order: 5
+  h: 60
+  beta: 100.0
+  weight: 10
+
+  include_endpoints: True
+
+  obs_chunk_size: 8192
+
+plot:
+  plot_boundary: true
+  projection: first2
+  lim_x_up: 3
+  lim_x_down: -2
+  lim_y_up: 3
+  lim_y_down: -3

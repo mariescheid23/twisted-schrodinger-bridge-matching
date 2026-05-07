@@ -7,7 +7,7 @@ dim: 2
 dataset:
   load_data: True
   data_name: eb_npz
-  npz_path: /home/marie.scheid/projects/TSBM/data/data_eb/ebdata_phate_list.npz
+  npz_path: ...
   dataset_size: 1024
   test_dataset_size: 1024
   boundary_keys: [0, 4]

@@ -241,7 +241,7 @@ class Plotter(object):
         # Save trajectory plot
         if self.imf.accelerator.is_main_process and self.plot_trajectories:
             plot_i = i if name_i is None else name_i
-            self.plot_sequence_joint(x_tot[:, :self.plot_npar], ts, x_target[:self.plot_npar], plot_i, n, fb)
+            self.plot_sequence_joint(x_tot[:, :self.plot_npar], ts, x_target[:1024], plot_i, n, fb)
 
         torch.cuda.empty_cache()
         return out
@@ -424,13 +424,20 @@ class Plotter(object):
 
         ## Plot marginal xt
         mB, S, N = 512, 10, 64
-        colors = get_colors(S, start=0.2, end=0.8, cmap="Greens")
+        all_colors = [get_colors(S, start=0.2, end=0.8, cmap="Greens"), get_colors(S, start=0.2, end=0.8, cmap="Blues"),
+                      get_colors(S, start=0.2, end=0.8, cmap="Reds"), get_colors(S, start=0.2, end=0.8, cmap="Greys")]
+        # colors = get_colors(S, start=0.2, end=0.8, cmap="Greens")
+
         with torch.no_grad():
             xt = vi_results["gpath"].sample_xt(torch.linspace(0, self.T, S), N=N)  # (B, N, S, D)
             xt = xt.permute(2, 0, 1, 3).reshape(S, B * N, D)
-        for i, x in enumerate(xt):
-            rand_idx = torch.randperm(B * N)[:5]
-            plot_2D_scatter(axs[4], x[rand_idx], color=colors[i], s=1, projection=self.plot_projection)
+        # for i, x in enumerate(xt):
+        #   rand_idx = torch.randperm(B * N)[:5]
+        #    plot_2D_scatter(axs[4], x[rand_idx], color=colors[i], s=1, projection=self.plot_projection)
+        rand_idx = torch.randperm(B * N)[:4]
+        for i in range(4):
+            for s in range(S):
+                plot_2D_scatter(axs[4], xt[s,rand_idx[i]].unsqueeze(0), color=all_colors[i][s], s=1, projection=self.plot_projection)
         axs[4].set_title(r"Optimized $X_t$")
 
         save_fig(im_dir, f'spline_optimization_batch_{index_batch + 1}')
@@ -440,22 +447,6 @@ class Plotter(object):
         if self.args.cost_name == "quadratic":
             qc = self.args.quad_cost
             is_zero_potential = is_zero_potential or (float(qc.attr) == 0.0 and float(qc.ent) == 0.0 and float(qc.cgst) == 0.0)
-
-        #if is_zero_potential:
-            #gpath = vi_results["gpath"]
-
-            #x0 = gpath.mean.x0.squeeze(0)
-            #x1 = gpath.mean.x1.squeeze(0)
-
-            #eps = 1e-3
-            #ts_kl = torch.linspace(eps, gpath.t_final - eps, 200, device=x0.device)
-
-            #kl_t, kl_bs , mean_err, var_err = compute_conditional_bridge_kl(x0=x0,x1=x1, gpath=gpath, ts=ts_kl, )
-
-            #plot_conditional_bridge_kl(ts=ts_kl, kl_t=kl_t, save_dir=im_dir,
-            #    name=f"conditional_bridge_forward_kl_batch_{index_batch + 1}",)
-
-            #vi_results["conditional_bridge_forward_kl"] = kl_t.mean().item()
 
 
 class AllTimeStateCostPlotter(Plotter):
@@ -551,8 +542,8 @@ class SparseTimeStateCostPlotter(Plotter):
         self.V = self.imf.V
 
     def plot_state_cost(self, ax, give_label=True):
-        colors = get_colors(self.V.K, start=0.2, end=0.8, cmap='cool')
-        for i, (t, y) in enumerate(zip(self.V.y_times, self.V.y_list)):
+        colors = get_colors(self.V.K-2, start=0.2, end=0.8, cmap='cool')
+        for i, (t, y) in enumerate(zip(self.V.y_times[1:-1], self.V.y_list[1:-1])) :
             label = f't={t.item():.2f}' if give_label else None
             plot_2D_scatter(ax, y, color=colors[i], marker='*', label=label, s=25, alpha=0.5, projection=self.plot_projection)
 

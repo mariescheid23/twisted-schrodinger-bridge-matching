@@ -24,7 +24,7 @@ from .runners.config_getters import get_model, get_control_variate_model, get_op
 from .runners.plotters import save_fig, plot_conditional_bridge_kl
 from .data.metrics import compute_conditional_bridge_kl
 
-DISC_STATE_COSTS = ['quadratic', 'kl_div', 'traj_net']  # discrete time state cost names
+DISC_STATE_COSTS = ['quadratic', 'kl_div']  # discrete time state cost names
 
 
 def _cfg_get(cfg, name):
@@ -699,7 +699,6 @@ class TSBM:
                     # Refresh the independent/SDE initialization alternately from f and b.
                     self.build_cache_dataloader("f", n, first_it=True, training_stage=training_stage, ratio_iter=1.0)
                 else:
-                    # Valentin-style finetuning: one cache refresh, one active direction.
                     self.build_cache_dataloader( active_fb, n,first_it=False,training_stage=training_stage,ratio_iter= 1.0)
 
                 self.bidir_cache_was_built = True
@@ -1052,20 +1051,20 @@ class TSBM:
             return
 
         if self.use_bidir and fb in ["pretraining", "finetuning"]:
-            name_net = f'net_{fb}.ckpt'
+            name_net = f'net_{fb}_{n:03}_{i:07}.ckpt'
             torch.save(
                 self.accelerator.unwrap_model(self.net).state_dict(),
                 os.path.join(self.ckpt_dir, name_net),
             )
 
             if self.use_control_variate:
-                name_cv = f'cv_net_{fb}.ckpt'
+                name_cv = f'cv_net_{fb}_{n:03}_{i:07}.ckpt'
                 torch.save(
                     self.accelerator.unwrap_model(self.cv_net).state_dict(),
                     os.path.join(self.ckpt_dir, name_cv),
                 )
 
-            name_opt = f'optimizer_{fb}.ckpt'
+            name_opt = f'optimizer_{fb}_{n:03}_{i:07}.ckpt'
             opt = self.optimizer.optimizer if hasattr(self.optimizer, "optimizer") else self.optimizer
             torch.save(opt.state_dict(), os.path.join(self.ckpt_dir, name_opt))
             return

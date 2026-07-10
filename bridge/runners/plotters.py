@@ -542,11 +542,21 @@ class SparseTimeStateCostPlotter(Plotter):
         self.V = self.imf.V
 
     def plot_state_cost(self, ax, give_label=True):
-        colors = get_colors(self.V.K-2, start=0.2, end=0.8, cmap='cool')
-        for i, (t, y) in enumerate(zip(self.V.y_times[1:-1], self.V.y_list[1:-1])) :
-            label = f't={t.item():.2f}' if give_label else None
-            plot_2D_scatter(ax, y, color=colors[i], marker='*', label=label, s=25, alpha=0.5, projection=self.plot_projection)
+        # Some discrete-cost settings store only the actual observation/cost times
+        # in V.y_times, while older plotting code assumed that endpoints were also
+        # present and therefore used V.y_times[1:-1]. Handle both conventions.
+        if self.V.K <= 2:
+            times_to_plot = self.V.y_times
+            clouds_to_plot = self.V.y_list
+        else:
+            times_to_plot = self.V.y_times[1:-1]
+            clouds_to_plot = self.V.y_list[1:-1]
 
+        colors = get_colors(len(times_to_plot), start=0.2, end=0.8, cmap='cool')
+        for i, (t, y) in enumerate(zip(times_to_plot, clouds_to_plot)):
+            label = f't={t.item():.2f}' if give_label else None
+            plot_2D_scatter(ax, y, color=colors[i], marker='*', label=label, s=25, alpha=0.5, projection=self.plot_projection, )
+    
     def compute_path_metrics(self, all_x, all_pred, ts):
         """
         all_x: (B,T,D)

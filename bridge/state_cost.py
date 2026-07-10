@@ -228,12 +228,6 @@ def obstacle_cost_drunken_spider(xt):
         for xy, width, height in zip(*obstacle_cfg_drunken_spider())
     )
 
-
-# def obstacle_cfg_gmm():
-# centers = [[6, 6], [6, -6], [-6, -6]]
-# radius = 1.5
-# return centers, radius
-
 def obstacle_cfg_gmm(dim=2):
     base_centers = [[6., 6.], [6., -6.], [-6., -6.]]
 
@@ -245,17 +239,10 @@ def obstacle_cfg_gmm(dim=2):
     return centers
 
 
-# def obstacle_cfg_stunnel():
-# a, b, c = 20, 1, 90
-# centers = [[5, 6], [-5, -6]]
-# return a, b, c, centers
-
 def obstacle_cfg_stunnel(dim=2):
     a, b, c = 20, 1, 90
     if dim == 2:
         centers = [[5., 6.], [-5., -6.]]  # old 2D behavior
-    # elif dim==5:
-    # centers=[[5,6,0,0,0], [-5,-6,0,0,0]]
     else:
         centers = [[5.] * (dim - 1) + [6.], [-5.] * (dim - 1) + [-6.]]
 
@@ -267,28 +254,6 @@ def obstacle_cfg_vneck():
     coef = 5
     return c_sq, coef
 
-
-def obstacle_cost_gmm_old(xt):
-    Bs, D = xt.shape[:-1], xt.shape[-1]
-    # assert D == 2
-    xt = xt.reshape(-1, xt.shape[-1])
-
-    batch_xt = xt.shape[0]
-
-    centers, radius = obstacle_cfg_gmm()
-
-    obs1 = torch.tensor(centers[0]).repeat((batch_xt, 1)).to(xt.device)
-    obs2 = torch.tensor(centers[1]).repeat((batch_xt, 1)).to(xt.device)
-    obs3 = torch.tensor(centers[2]).repeat((batch_xt, 1)).to(xt.device)
-
-    dist1 = torch.norm(xt - obs1, dim=-1)
-    dist2 = torch.norm(xt - obs2, dim=-1)
-    dist3 = torch.norm(xt - obs3, dim=-1)
-
-    cost1 = F.softplus(100 * (radius - dist1), beta=1, threshold=20)
-    cost2 = F.softplus(100 * (radius - dist2), beta=1, threshold=20)
-    cost3 = F.softplus(100 * (radius - dist3), beta=1, threshold=20)
-    return (cost1 + cost2 + cost3).reshape(*Bs)
 
 
 def obstacle_cost_gmm(xt, mult_const=1000.0, scale_x=1.5, scale_y=1.5, radius=1.5, width_mult=1.0, ):
@@ -342,31 +307,6 @@ def obstacle_cost_gmm(xt, mult_const=1000.0, scale_x=1.5, scale_y=1.5, radius=1.
 
         # Keep old D=2 amplitude convention.
         return 2.0 * amp * cost.reshape(*shape_batch)
-
-
-def obstacle_cost_stunnel(xt, beta=1.0, threshold=20.):
-    """
-    xt: (*, 2) -> (*,)
-    """
-
-    a, b, c, centers = obstacle_cfg_stunnel()
-
-    Bs, D = xt.shape[:-1], xt.shape[-1]
-    # assert D == 2
-
-    _xt = xt.reshape(-1, D)
-    x, y = _xt[:, 0], _xt[:, 1]
-
-    d = a * (x - centers[0][0]) ** 2 + b * (y - centers[0][1]) ** 2
-    # c1 = 1500 * (d < c)
-    c1 = F.softplus(c - d, beta=beta, threshold=threshold)
-
-    d = a * (x - centers[1][0]) ** 2 + b * (y - centers[1][1]) ** 2
-    # c2 = 1500 * (d < c)
-    c2 = F.softplus(c - d, beta=beta, threshold=threshold)
-
-    cost = (c1 + c2).reshape(*Bs)
-    return cost
 
 
 def obstacle_cost_stunnel_mog(xt, mult_const=1000., scale_x=2.0, scale_y=8.0, width_mult=1.0, ):

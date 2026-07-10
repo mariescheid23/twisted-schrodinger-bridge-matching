@@ -92,7 +92,7 @@ def compute_kl_path_metric_discrete(all_x, all_pred, ts, state_cost):
     cost_c = 0.5 * (all_pred ** 2).sum(dim=-1)
     assert cost_c.shape == (B, T)
     # all cost times are visited exactly once
-    cost_s = state_cost(x_eval.unsqueeze(1), torch.arange(K))
+    cost_s = state_cost(x_eval.unsqueeze(1), torch.arange(K, device=cost_times.device), )
     cost_s = cost_s.squeeze(1)
     assert cost_s.shape == (B, K)
 

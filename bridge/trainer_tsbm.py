@@ -42,7 +42,44 @@ class DirectionalScoreWrapper(torch.nn.Module):
 
     def forward(self, x, t):
         return self.net(x, t, fb=self.fb)
+    
+class DirectionalScoreModel(torch.nn.Module):
+    """Uniform score interface for base and bidirectional training.
 
+    The rest of the trainer always calls:
+        score(x, t, fb="f") or score(x, t, fb="b")
+
+    In bidirectional mode, both directions use the same underlying ScoreNetwork.
+    In base mode, each direction has its own ScoreNetwork.
+    """
+
+    def __init__(self, score_nets, bidir):
+        super().__init__()
+        self.bidir = bidir
+
+        if bidir:
+            # There is only one score network in bidirectional mode.
+            # The two dictionary entries point to the same object, so the access pattern remains self.nets[fb]
+            assert score_nets["f"] is score_nets["b"]
+            self.shared_net = score_nets["f"]
+            self.nets = {"f": self.shared_net, "b": self.shared_net}
+        else:
+            # In base mode, f and b are two independent score networks.
+            # ModuleDict registers both networks as PyTorch submodules.
+            self.shared_net = None
+            self.nets = torch.nn.ModuleDict({
+                "f": score_nets["f"],
+                "b": score_nets["b"],
+            })
+
+    def get_net(self, fb):
+        """Return the underlying ScoreNetwork for a direction."""
+        assert fb in ["f", "b"]
+        return self.nets[fb]
+
+    def forward(self, x, t, fb):
+        """Evaluate the score in direction fb."""
+        return self.get_net(fb)(x, t, fb=fb)
 
 class TSBM:
     def __init__(self, init_ds, final_ds, test_init_ds, test_final_ds, shape_x, args, accelerator=None):
@@ -181,15 +218,6 @@ class TSBM:
             prev_n = n if self.starting_direction == 'b' else n - 1
         return prev_direction, prev_n
 
-    def compute_next_it(self, forward_or_backward, n):
-        if forward_or_backward == 'b':
-            next_direction = 'f'
-            next_n = n if self.starting_direction == 'b' else n + 1
-        else:
-            next_direction = 'b'
-            next_n = n + 1 if self.starting_direction == 'b' else n
-        return next_direction, next_n
-
     def build_state_cost(self):
         """Builds the state cost function:
         - either continuous-time state cost (including zero state cost)
@@ -308,9 +336,27 @@ class TSBM:
                 self.checkpoint_cv_f = hydra.utils.to_absolute_path(self.args.checkpoint_cv_f)
             self.optimizer_checkpoint_f = hydra.utils.to_absolute_path(self.args.optimizer_checkpoint_f)
 
+    def load_score_checkpoint(self, score_net, checkpoint_path):
+        """Load a score-network checkpoint, supporting raw and wrapped state dicts."""
+        try:
+            score_net.load_state_dict(torch.load(checkpoint_path, map_location=self.device))
+        except RuntimeError:
+            state_dict = torch.load(checkpoint_path, map_location=self.device)
+            score_net.load_state_dict(get_state_dict(state_dict))
 
     def build_models(self):
-        net_shared, _ = get_model(self.args, shared_fb_embedding=self.shared_fb_embedding)
+        if self.use_bidir:
+            # Bidirectional training has one shared score network: score_nets["f"] and score_nets["b"] point to the same shared model. 
+            # We keep directional keys so construction has the same shape as the base setting.
+            shared_net, _ = get_model(self.args, shared_fb_embedding=self.shared_fb_embedding)
+            self.net = DirectionalScoreModel( {"f": shared_net, "b": shared_net},  bidir=True,  )
+        else:
+            # Base training has one score network per direction.
+            # The wrapper makes it look like the bidirectional model from outside.
+            net_f, _ = get_model(self.args, shared_fb_embedding=self.shared_fb_embedding)
+            net_b, _ = get_model(self.args, shared_fb_embedding=self.shared_fb_embedding)
+            self.net = DirectionalScoreModel( {"f": net_f, "b": net_b}, bidir=False,  )
+
         cv_net_f = get_control_variate_model(self.args)
         cv_net_b = get_control_variate_model(self.args)
 
@@ -322,58 +368,52 @@ class TSBM:
                 score_ckpt = self.checkpoint_finetuning
                 cv_ckpt = getattr(self, "checkpoint_cv_finetuning", None)
 
-            try:
-                net_shared.load_state_dict(torch.load(score_ckpt))
-            except:
-                state_dict = torch.load(score_ckpt)
-                net_shared.load_state_dict(get_state_dict(state_dict))
+            # In bidirectional mode, f and b point to the same shared network.
+            self.load_score_checkpoint(self.net.get_net("f"), score_ckpt)
 
             if self.use_control_variate:
-                state_dict_cv = torch.load(cv_ckpt)
-                cv_net_f.load_state_dict({ k.removeprefix("f."): v for k, v in state_dict_cv.items() if k.startswith("f.") })
-                cv_net_b.load_state_dict({ k.removeprefix("b."): v for k, v in state_dict_cv.items() if k.startswith("b.") })
-
+                state_dict_cv = torch.load(cv_ckpt, map_location=self.device)
+                cv_net_f.load_state_dict({
+                    k.removeprefix("f."): v
+                    for k, v in state_dict_cv.items()
+                    if k.startswith("f.")
+                })
+                cv_net_b.load_state_dict({
+                    k.removeprefix("b."): v
+                    for k, v in state_dict_cv.items()
+                    if k.startswith("b.")
+                })
 
         elif self.resume:
-            score_ckpt = None
-            if self.resume_f and self.resume_b:
-                score_ckpt = self.checkpoint_f if self.checkpoint_pass == 'f' else self.checkpoint_b
-            elif self.resume_f:
-                score_ckpt = self.checkpoint_f
-            elif self.resume_b:
-                score_ckpt = self.checkpoint_b
+            # In base mode, load each available directional checkpoint into
+            # the corresponding underlying score network.
+            if self.resume_f:
+                self.load_score_checkpoint(self.net.get_net("f"), self.checkpoint_f)
 
-            if score_ckpt is not None:
-                try:
-                    net_shared.load_state_dict(torch.load(score_ckpt))
-                except:
-                    state_dict = torch.load(score_ckpt)
-                    net_shared.load_state_dict(get_state_dict(state_dict))
+            if self.resume_b:
+                self.load_score_checkpoint(self.net.get_net("b"), self.checkpoint_b)
 
             if self.use_control_variate:
                 if self.resume_f:
                     try:
-                        cv_net_f.load_state_dict(torch.load(self.checkpoint_cv_f))
-                    except:
-                        state_dict_cv = torch.load(self.checkpoint_cv_f)
+                        cv_net_f.load_state_dict(torch.load(self.checkpoint_cv_f, map_location=self.device))
+                    except RuntimeError:
+                        state_dict_cv = torch.load(self.checkpoint_cv_f, map_location=self.device)
                         cv_net_f.load_state_dict(get_state_dict(state_dict_cv))
 
                 if self.resume_b:
                     try:
-                        cv_net_b.load_state_dict(torch.load(self.checkpoint_cv_b))
-                    except:
-                        state_dict_cv = torch.load(self.checkpoint_cv_b)
+                        cv_net_b.load_state_dict(torch.load(self.checkpoint_cv_b, map_location=self.device))
+                    except RuntimeError:
+                        state_dict_cv = torch.load(self.checkpoint_cv_b, map_location=self.device)
                         cv_net_b.load_state_dict(get_state_dict(state_dict_cv))
 
-
-        self.net = net_shared
         self.cv_net_shared = None
 
         if not self.use_control_variate:
-            self.cv_net = {'f': None, 'b': None}
+            self.cv_net = {"f": None, "b": None}
         else:
-            self.cv_net = torch.nn.ModuleDict({'f': cv_net_f, 'b': cv_net_b})
-        return
+            self.cv_net = torch.nn.ModuleDict({"f": cv_net_f, "b": cv_net_b})
 
     def set_bidir_optimizer_lr(self, training_stage):
         assert training_stage in ["pretraining", "finetuning"]
@@ -392,7 +432,7 @@ class TSBM:
     def build_optimizers(self):
         if self.use_bidir:
             cv_net = self.cv_net if self.use_control_variate else None
-            optimizer = get_optimizer(self.net, cv_net, self.args)
+            optimizer = get_optimizer(self.net.get_net("f"), cv_net, self.args) # in bidir get_net("f") and get_net("b") return the same shared network.
 
             if self.resume:
                 if self.checkpoint_pass == "pretraining":
@@ -412,8 +452,8 @@ class TSBM:
             return
 
 
-        optimizer_f = get_optimizer(self.net, self.cv_net['f'], self.args)
-        optimizer_b = get_optimizer(self.net, self.cv_net['b'], self.args)
+        optimizer_f = get_optimizer(self.net.get_net("f"), self.cv_net["f"], self.args)
+        optimizer_b = get_optimizer(self.net.get_net("b"), self.cv_net["b"], self.args)
         self.cv_optimizer = None
 
         if self.resume:
@@ -436,9 +476,6 @@ class TSBM:
 
     def get_plotter(self):
         return get_plotter(self, self.args)
-
-    def accelerate(self, forward_or_backward):
-        return
 
     def build_dataloader(self, ds, batch_size, shuffle=True, drop_last=True, repeat=True):
         def worker_init_fn(worker_id):
@@ -663,8 +700,6 @@ class TSBM:
 
         self.set_seed(
             seed=self.compute_current_step(step - 1, n) * self.accelerator.num_processes + self.accelerator.process_index)
-
-        self.accelerate("f")
 
         if training_stage == "pretraining":
             num_epochs = self.pretrain_epochs
@@ -927,8 +962,6 @@ class TSBM:
                                                      n) * self.accelerator.num_processes + self.accelerator.process_index)
         self.i, self.n, self.fb = step - 1, n, forward_or_backward
 
-        self.accelerate(forward_or_backward)
-
         first_it = (n == 1) and (forward_or_backward == self.starting_direction)
         sample_direction, _ = self.compute_prev_it(forward_or_backward, n)
         bar_iter = tqdm(range(step, self.num_iter + 1))
@@ -1025,8 +1058,6 @@ class TSBM:
 
         self.step = 1  # to start again a novel IMF step
 
-    def save_current_ckpt(self):
-        self.save_ckpt(self.i, self.n, self.fb)
 
     def save_step(self, i, n, fb, num_iter=None, force_test=False,):
         end_iter = self.num_iter if num_iter is None else num_iter
@@ -1053,7 +1084,7 @@ class TSBM:
         if self.use_bidir and fb in ["pretraining", "finetuning"]:
             name_net = f'net_{fb}_{n:03}_{i:07}.ckpt'
             torch.save(
-                self.accelerator.unwrap_model(self.net).state_dict(),
+                self.accelerator.unwrap_model(self.net).get_net("f").state_dict(),
                 os.path.join(self.ckpt_dir, name_net),
             )
 
@@ -1071,7 +1102,8 @@ class TSBM:
 
         name_net = f'net_{fb}_{n:03}_{i:07}.ckpt'
         name_net_ckpt = os.path.join(self.ckpt_dir, name_net)
-        torch.save(self.accelerator.unwrap_model(self.net).state_dict(), name_net_ckpt)
+        score_model = self.accelerator.unwrap_model(self.net)
+        torch.save(score_model.get_net(fb).state_dict(), name_net_ckpt)
         if self.cv_net[fb] is not None:
             name_cv_net = f'cv_net_{fb}_{n:03}_{i:07}.ckpt'
             name_cv_net_ckpt = os.path.join(self.ckpt_dir, name_cv_net)

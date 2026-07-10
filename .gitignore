@@ -133,12 +133,21 @@ experiments2/
 experiments3/ 
 experiments_OLD/
 old/
-#evaluation/
-gif/
-im/
-.pdf
-.png
-.csv
+/evaluation/
+/reproduce_exp/outputs/
+
+# No need to track images, datasets, and other large files
+*.gif
+*.gif/
+*.im/
+*.pdf
+*.png
+*.csv
+
+# Avoid datasets
+*.npy
+*.npz
+*.h5ad
 
 scripts/
 
@@ -157,7 +166,3 @@ sylabs-token
 trash.py
 
 .DS_Store
-
-# datasets
-.npy
-.npz

@@ -50,7 +50,6 @@ class TSBM:
         self.eps = self.args.eps_train
         self.eps_test = self.args.eps_test
         self.sigma = self.args.sigma
-        self.shared_fb_embedding = self.args.shared_fb_embedding
         self.use_bidir = self.args.use_bidir
 
         # train/test params
@@ -82,9 +81,9 @@ class TSBM:
         self.finetune_cv_lr = self.args.bidir.finetune_cv_lr
 
         # TSBM-specific
-        self.use_target_annealing = self.args.use_target_annealing
+        self.use_state_cost_annealing = self.args.use_state_cost_annealing
         self.max_epoch_annealing = self.args.self.max_epoch_annealing
-        self.max_ratio_annealing = self.args.max_ratio_annealing
+        self.factor_state_cost = self.args.factor_state_cost
         self.sample_s = True
         self.num_s_per_t = int(self.args.num_s_per_t)
 
@@ -121,7 +120,7 @@ class TSBM:
 
         # get data
         self.build_save_dataloaders()
-        self.cache_batch_size = min(int(self.args.cache_batch_size) * self.accelerator.num_processes, self.len_ds)
+        self.spline_batch_size = min(int(self.args.spline.batch_size) * self.accelerator.num_processes, self.len_ds)
 
         # get plotter
         self.plot_npar = min(int(self.args.plot_npar), self.len_test_ds)
@@ -496,9 +495,9 @@ class TSBM:
         for i in bar_iter:
             # the annealing strategy is only active at the pretraining stage
             ratio_iter = (
-                min(i / max_iter_annealing, self.max_ratio_annealing)
-                if self.use_target_annealing and stage == "pretraining"
-                else self.max_ratio_annealing)
+                min(i / max_iter_annealing, self.factor_state_cost)
+                if self.use_state_cost_annealing and stage == "pretraining"
+                else self.factor_state_cost)
             refresh_index = (i - 1) // refresh_every
 
             # we alternate the time direction depending on refresh_every
@@ -570,9 +569,9 @@ class TSBM:
         bar_iter = tqdm(range(step, num_iter + 1))
         for i in bar_iter:
             # the annealing strategy is only active at the first outer iteration
-            ratio_iter = min(i / max_iter_annealing, self.max_ratio_annealing) \
-                if self.use_target_annealing and n == 1 \
-                else self.max_ratio_annealing
+            ratio_iter = min(i / max_iter_annealing, self.factor_state_cost) \
+                if self.use_state_cost_annealing and n == 1 \
+                else self.factor_state_cost
 
             if (i == step) or (i - 1) % refresh_every == 0:
                 # build the cache dataloader
@@ -736,13 +735,13 @@ class TSBM:
 
         # Initial dataset -> build new dataloader
         self.cache_init_dl = iter(
-            self.build_dataloader(self.init_ds, batch_size=self.cache_batch_size, repeat=False, drop_last=True))
+            self.build_dataloader(self.init_ds, batch_size=self.spline_batch_size, repeat=False, drop_last=True))
 
         # Final dataset -> build new dataloader
         self.cache_final_dl = iter(
-            self.build_dataloader(self.final_ds, batch_size=self.cache_batch_size, repeat=False, drop_last=True))
+            self.build_dataloader(self.final_ds, batch_size=self.spline_batch_size, repeat=False, drop_last=True))
 
-        num_batches = self.len_ds // self.cache_batch_size
+        num_batches = self.len_ds // self.spline_batch_size
 
         self.accelerator.print(f"Building Conditional Sampler from {num_batches} data batches...")
         cond_outputs = []
@@ -959,8 +958,8 @@ class DSBM(TSBM):
         super().__init__(init_ds, final_ds, test_init_ds, test_final_ds, shape_x, args, accelerator)
 
         self.sample_s = False
-        self.use_target_annealing = False
-        self.max_ratio_annealing = 1.
+        self.use_state_cost_annealing = False
+        self.factor_state_cost = 1.
 
         # 2 control points: t=0 and t=T
         self.N_mean = 2
@@ -1083,12 +1082,12 @@ class TSBM_Spline(TSBM):
             self.sample_s = False
             self.use_control_variate = False
             self.grid_ys = None
-            self.use_target_annealing = False
-            self.max_ratio_annealing = 1.
+            self.use_state_cost_annealing = False
+            self.factor_state_cost = 1.
         else:
             assert self.num_s_per_t > 0, 'Input num_s_per_t must be greater than 1'
             self.grid_ys = torch.linspace(0.0, self.T, self.args.spline.n_grid, device=self.device)
-            assert 0. <= self.max_ratio_annealing, 'The annealing maximum ratio should be set greater than 0.'
+            assert 0. <= self.factor_state_cost, 'The annealing maximum ratio should be set greater than 0.'
 
         # Build control times
         self.build_spline_control_times()

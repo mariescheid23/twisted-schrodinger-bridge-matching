@@ -70,14 +70,13 @@ eps_train: 1e-4  # threshold for time boundaries (train)
 eps_test: 1e-4  # threshold for time boundaries (test)
 sigma: 2.0
 gsb_method: 'tsbm' # 'tsbm', 'gsbm'
-shared_fb_embedding: True
+share_fb_embedding: True
 use_bidir: False # True -> bidirectional IMF / False -> unidirectional IMF
 
 ## Markovian projection setting
 train_num_steps: 100                # size of SDE discretization
 batch_size: 512                    # batch size of (t,xt)
 num_s_per_t: 16                     # batch size associated to cost times (only active for TSBM)
-loss_scale: False                   # apply DSBM loss rescaling (only active for DSBM)
 loss_param: 'velocity'              # 'velocity', 'denoiser' (empirically, 'velocity' is the most stable)
 use_control_variate: True           # whether to use control variate (only active for TSBM)
 
@@ -103,14 +102,11 @@ bidir:
   finetune_start_direction: f # direction to start with at the finetuning stage
 
 ## TSBM tricks
-use_target_annealing: True          # if True, the TSBM state cost target term is annealed at the first outer iteration (unidir) or at the pretraining stage (bidir)
+use_state_cost_annealing: True          # if True, the TSBM state cost term is annealed at the first outer iteration (unidir) or at the pretraining stage (bidir)
 max_epoch_annealing: 1200           # number of epochs used for annealing (needs to be lower than the number of training epochs)
-max_ratio_annealing: 0.9            # maximum rescaling factor before the state cost term : this is active even without annealing
+factor_state_cost: 0.9            # maximal rescaling factor for the state cost term : this is active even without annealing
 max_t_cost: 0.9                     # whenever t > max_t_cost with dir='f', we use the GSBM regression target
 min_t_cost: 0.1                     # whenever t < min_t_cost with dir='b', we use the GSBM regression target
-
-## Spline fitting
-cache_batch_size: 1024               # batch size for spline fitting (take it large)
 
 
 

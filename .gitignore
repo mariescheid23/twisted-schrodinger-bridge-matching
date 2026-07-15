@@ -129,12 +129,7 @@ dmypy.json
 .pyre/
 
 experiments/
-experiments2/
-experiments3/ 
-experiments_OLD/
-old/
-/evaluation/
-/reproduce_exp/outputs/
+
 
 # No need to track images, datasets, and other large files
 *.gif

@@ -6,7 +6,7 @@ dim: 50
 
 dataset:
   data_name: eb_npz
-  npz_path: reproduce_exp/single_cell_data/dim50/eb_days.npz
+  npz_path: single_cell_data/dim50/eb_days.npz
   boundary_keys: [0, 4]
   dataset_size: 2048
   test_dataset_size: 2048

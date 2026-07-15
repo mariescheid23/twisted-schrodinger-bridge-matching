@@ -38,24 +38,24 @@ paths:
   data_dir_name: data
 
 ## Checkpoints
-save_epoch_stride: 2500  # every ... training epochs, save the nets
+save_epoch_stride: 2500  # every ... training epochs, save the score networks, CV networks and optimizers
 checkpoint_dir: './checkpoints/'
 resume_from_checkpoint: False # if True, at least provide the score checkpoint, CV and optimizer ckpts are not necessary
-checkpoint_iter: 1  # SGD iteration to resume (apply to both unidirectional and bidirectional settings)
+resume_at_sgd_step: 1  # SGD iteration to resume (apply to both unidirectional and bidirectional settings)
 
 ### Checkpoints : unidirectional setting
-checkpoint_pass: f  # b or f: training direction to resume
-checkpoint_it: 1    # IMF outer iteration where to resume
-checkpoint: null # score network ckpt path
-checkpoint_cv: null # control variate network ckpt path
+resume_at_dir: f  # b or f: training direction to resume
+resume_at_outer_iter: 1    # IMF outer iteration where to resume
+score_checkpoint: null # score network ckpt path
+cv_checkpoint: null # control variate network ckpt path
 optimizer_checkpoint: null # optimizer ckpt path
 
 ### Checkpoints : bidirectional setting
-checkpoint_stage: pretraining # 'pretraining', 'finetuning' : stage to resume
-checkpoint_pretraining: null # score network ckpt path : pretraining
-checkpoint_finetuning: null # score network ckpt path : finetuning
-checkpoint_cv_pretraining: null # control variate network ckpt path : pretraining
-checkpoint_cv_finetuning: null # control variate network ckpt path : finetuning
+resume_at_stage: pretraining # 'pretraining', 'finetuning' : stage to resume
+score_checkpoint_pretraining: null # score network ckpt path : pretraining
+score_checkpoint_finetuning: null # score network ckpt path : finetuning
+cv_checkpoint_pretraining: null # control variate network ckpt path : pretraining
+cv_checkpoint_finetuning: null # control variate network ckpt path : finetuning
 optimizer_checkpoint_pretraining: null # optimizer ckpt path : pretraining
 optimizer_checkpoint_finetuning: null # optimizer ckpt path : finetuning
 

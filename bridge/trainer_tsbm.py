@@ -199,50 +199,50 @@ class TSBM:
             return
 
         # Resume from given checkpoints
-        self.checkpoint_it = self.args.checkpoint_it
-        self.checkpoint_pass = self.args.checkpoint_pass
-        self.checkpoint_stage = self.args.checkpoint_stage
-        self.step = self.args.checkpoint_iter
+        self.checkpoint_it = self.args.resume_at_outer_iter
+        self.checkpoint_pass = self.args.resume_at_dir
+        self.checkpoint_stage = self.args.resume_at_stage
+        self.step = self.args.resume_at_sgd_step
 
         # Bidirectional setting : we separate between pretraining and finetuning
         if self.use_bidir:
             assert self.checkpoint_stage in ["pretraining", "finetuning"]
 
             if self.checkpoint_stage == "pretraining":
-                assert self.args.checkpoint_pretraining is not None, 'Pretraining score ckpt is not given.'
-                self.checkpoint_pretraining = hydra.utils.to_absolute_path(self.args.checkpoint_pretraining)
+                assert self.args.score_checkpoint_pretraining is not None, 'Pretraining score ckpt is not given.'
+                self.score_checkpoint_pretraining = hydra.utils.to_absolute_path(self.args.score_checkpoint_pretraining)
 
                 if self.args.optimizer_checkpoint_pretraining is not None:
                     self.optimizer_checkpoint_pretraining = hydra.utils.to_absolute_path(
                         self.args.optimizer_checkpoint_pretraining)
 
-                if self.use_control_variate and self.args.checkpoint_cv_pretraining is not None:
-                    self.checkpoint_cv_pretraining = hydra.utils.to_absolute_path(self.args.checkpoint_cv_pretraining)
+                if self.use_control_variate and self.args.cv_checkpoint_pretraining is not None:
+                    self.cv_checkpoint_pretraining = hydra.utils.to_absolute_path(self.args.cv_checkpoint_pretraining)
 
             if self.checkpoint_stage == "finetuning":
-                assert self.args.checkpoint_finetuning is not None, 'Finetuning score ckpt is not given.'
-                self.checkpoint_finetuning = hydra.utils.to_absolute_path(self.args.checkpoint_finetuning)
+                assert self.args.score_checkpoint_finetuning is not None, 'Finetuning score ckpt is not given.'
+                self.score_checkpoint_finetuning = hydra.utils.to_absolute_path(self.args.score_checkpoint_finetuning)
 
                 if self.args.optimizer_checkpoint_finetuning is not None:
                     self.optimizer_checkpoint_finetuning = hydra.utils.to_absolute_path(
                         self.args.optimizer_checkpoint_finetuning)
 
-                if self.use_control_variate and self.args.checkpoint_cv_finetuning is not None:
-                    self.checkpoint_cv_finetuning = hydra.utils.to_absolute_path(self.args.checkpoint_cv_finetuning)
+                if self.use_control_variate and self.args.cv_checkpoint_finetuning is not None:
+                    self.cv_checkpoint_finetuning = hydra.utils.to_absolute_path(self.args.cv_checkpoint_finetuning)
 
             self.accelerator.print(
                 f"Resuming bidirectional training at stage {self.checkpoint_stage}, SGD step {self.step}")
 
         # Unidirectional setting
         else:
-            assert self.args.checkpoint is not None, 'Score ckpt is not given.'
-            self.checkpoint = hydra.utils.to_absolute_path(self.args.checkpoint)
+            assert self.args.score_checkpoint is not None, 'Score ckpt is not given.'
+            self.score_checkpoint = hydra.utils.to_absolute_path(self.args.score_checkpoint)
 
             if self.args.optimizer_checkpoint is not None:
                 self.optimizer_checkpoint = hydra.utils.to_absolute_path(self.args.optimizer_checkpoint)
 
-            if self.use_control_variate and self.args.checkpoint_cv is not None:
-                self.checkpoint_cv = hydra.utils.to_absolute_path(self.args.checkpoint_cv)
+            if self.use_control_variate and self.args.cv_checkpoint is not None:
+                self.cv_checkpoint = hydra.utils.to_absolute_path(self.args.cv_checkpoint)
 
             self.accelerator.print(
                 f"Resuming unidirectional training at outer iteration {self.checkpoint_it}/{self.n_imf}, "
@@ -257,15 +257,15 @@ class TSBM:
         # Resume from checkpoints
         if self.resume:
             if self.use_bidir and self.checkpoint_stage == "pretraining":
-                score_ckpt = self.checkpoint_pretraining
-                cv_ckpt = getattr(self, "checkpoint_cv_pretraining", None)
+                score_ckpt = self.score_checkpoint_pretraining
+                cv_ckpt = getattr(self, "cv_checkpoint_pretraining", None)
             elif self.use_bidir:
-                score_ckpt = self.checkpoint_finetuning
-                cv_ckpt = getattr(self, "checkpoint_cv_finetuning", None)
+                score_ckpt = self.score_checkpoint_finetuning
+                cv_ckpt = getattr(self, "cv_checkpoint_finetuning", None)
             else:
                 # unidirectional training
-                score_ckpt = self.checkpoint
-                cv_ckpt = getattr(self, "checkpoint_cv", None)
+                score_ckpt = self.score_checkpoint
+                cv_ckpt = getattr(self, "cv_checkpoint", None)
 
             try:
                 score_net_f_b.load_state_dict(torch.load(score_ckpt))

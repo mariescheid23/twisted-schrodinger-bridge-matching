@@ -494,7 +494,7 @@ class TSBM:
         bar_iter = tqdm(range(step, num_iter + 1))
         for i in bar_iter:
             # the annealing strategy is only active at the pretraining stage
-            ratio_iter = (
+            factor_state_cost = (
                 min(i / max_iter_annealing, self.factor_state_cost)
                 if self.use_state_cost_annealing and stage == "pretraining"
                 else self.factor_state_cost)
@@ -519,10 +519,10 @@ class TSBM:
 
             if stage == "pretraining":
                 # here, we run the forward and backward Markovian projections together
-                imf_loss, metrics = self.get_bidir_train_loss(ratio_iter=ratio_iter, stage=stage)
+                imf_loss, metrics = self.get_bidir_train_loss(factor_state_cost=factor_state_cost, stage=stage)
             else:
                 # here, we run solely the fb Markovian projection
-                imf_loss, metrics = self.get_unidir_train_loss(fb, ratio_iter=ratio_iter, stage=stage)
+                imf_loss, metrics = self.get_unidir_train_loss(fb, factor_state_cost=factor_state_cost, stage=stage)
 
             self.accelerator.backward(imf_loss)
 
@@ -569,7 +569,7 @@ class TSBM:
         bar_iter = tqdm(range(step, num_iter + 1))
         for i in bar_iter:
             # the annealing strategy is only active at the first outer iteration
-            ratio_iter = min(i / max_iter_annealing, self.factor_state_cost) \
+            factor_state_cost = min(i / max_iter_annealing, self.factor_state_cost) \
                 if self.use_state_cost_annealing and n == 1 \
                 else self.factor_state_cost
 
@@ -586,7 +586,7 @@ class TSBM:
                 seed=self.compute_current_step(i, n,
                                                num_iter) * self.accelerator.num_processes + self.accelerator.process_index)
 
-            imf_loss, metrics = self.get_unidir_train_loss(fb, ratio_iter=ratio_iter, n=n)
+            imf_loss, metrics = self.get_unidir_train_loss(fb, factor_state_cost=factor_state_cost, n=n)
 
             self.accelerator.backward(imf_loss)
 
@@ -635,7 +635,7 @@ class TSBM:
                 self.save_logger.log_metrics(test_metrics, step=self.compute_current_step(i, n, num_iter))
         self.accelerator.print('Running test metrics and plotting: DONE !')
 
-    def get_unidir_train_loss(self, fb, ratio_iter=1.0, n=None, stage=None):
+    def get_unidir_train_loss(self, fb, factor_state_cost=1.0, n=None, stage=None):
         """[MARKOVIAN PROJECTION]
         Computes the fb Markovian projection loss.
 
@@ -654,7 +654,7 @@ class TSBM:
         imf_loss, imf_loss_var, target_var = self.get_train_loss(batch, t, fb, sample_direction, s=s,
                                                                  cv_s_times=cv_s_times,
                                                                  coeff_cv_s=coeff_cv_s,
-                                                                 ratio_iter=ratio_iter, )
+                                                                 factor_state_cost=factor_state_cost, )
         metrics = {
             "fb": fb,
             "imf_loss": imf_loss,
@@ -668,7 +668,7 @@ class TSBM:
 
         return imf_loss, metrics
 
-    def get_bidir_train_loss(self, ratio_iter=1., stage='pretraining'):
+    def get_bidir_train_loss(self, factor_state_cost=1., stage='pretraining'):
         """[MARKOVIAN PROJECTION]
         Computes the mean of the forward and backward Markovian projection losses.
 
@@ -694,12 +694,12 @@ class TSBM:
         imf_loss_f, imf_loss_var_f, target_var_f = self.get_train_loss(batch_f, t_f, "f", "b", s=s_f,
                                                                        cv_s_times=cv_s_times_f,
                                                                        coeff_cv_s=coeff_cv_s_f,
-                                                                       ratio_iter=ratio_iter, )
+                                                                       factor_state_cost=factor_state_cost, )
 
         imf_loss_b, imf_loss_var_b, target_var_b = self.get_train_loss(batch_b, t_b, "b", "f", s=s_b,
                                                                        cv_s_times=cv_s_times_b,
                                                                        coeff_cv_s=coeff_cv_s_b,
-                                                                       ratio_iter=ratio_iter, )
+                                                                       factor_state_cost=factor_state_cost, )
 
         imf_loss = 0.5 * (imf_loss_f + imf_loss_b)
 
@@ -941,7 +941,7 @@ class TSBM:
                        s=None,
                        cv_s_times=None,
                        coeff_cv_s=None,
-                       ratio_iter=1.0, ):
+                       factor_state_cost=1.0, ):
         raise NotImplementedError
 
     def fit_conditional_sampler(self, x0, x1, x_t, control_point_times, forward_or_backward, n, first_it, index_batch):
@@ -1020,7 +1020,7 @@ class DSBM(TSBM):
                        s=None,
                        cv_s_times=None,
                        coeff_cv_s=None,
-                       ratio_iter=1.0, ):
+                       factor_state_cost=1.0, ):
         """
         Computes an empirical estimator of the Markovian projection loss.
 
@@ -1031,7 +1031,7 @@ class DSBM(TSBM):
         - s: None (not used in this function)
         - cv_s_times: None (not used in this function)
         - coeff_cv_s: None (not used in this function)
-        - ratio_iter: 1.0 (not used in this function)
+        - factor_state_cost: 1.0 (not used in this function)
 
         Returns:
             - imf_loss: scalar -> IMF loss averaged on the batch
@@ -1253,7 +1253,7 @@ class TSBM_Spline(TSBM):
                        s=None,
                        cv_s_times=None,
                        coeff_cv_s=None,
-                       ratio_iter=1.0, ):
+                       factor_state_cost=1.0, ):
         """
         Computes an empirical estimator of the Markovian projection loss.
 
@@ -1265,7 +1265,7 @@ class TSBM_Spline(TSBM):
         - s: (B, S, 1) -> times if continuous-time cost, indexes if discrete-time cost
         - cv_s_times: (B, S, 1) if discrete-time cost V & CV, None else
         - coeff_cv_s: (B, S, 1) if discrete-time cost V & CV, None else
-        - ratio_iter: float
+        - factor_state_cost: float
         - return_sq_errors: True or False
 
         Returns:
@@ -1323,7 +1323,7 @@ class TSBM_Spline(TSBM):
         # Compute the target and the prediction
         target = self.langevin.get_train_target_from_cond_sampler(x0, x1, z_t, t, fb, gpath, z_s, s, s_times,
                                                                   mask_s, z_cv_s, cv_s_times, coeff_cv_s,
-                                                                  self.cv_net[fb], ratio_iter, )
+                                                                  self.cv_net[fb], factor_state_cost, )
 
         t_ = t.expand(-1, S).reshape(B * S)
         mask_cost = (t_ / self.T < self.V.max_t_cost) if fb == 'f' else (t_ / self.T > self.V.min_t_cost)

@@ -159,7 +159,7 @@ class Twisted_BM_GeneralCost(Twisted_BM):
                                            cv_s_times=None,
                                            coeff_cv_s=None,
                                            cv_net=None,
-                                           ratio_iter=1.0,
+                                           factor_state_cost=1.0,
                                            ):
         """
         Computes the target of the bridge matching loss.
@@ -178,7 +178,7 @@ class Twisted_BM_GeneralCost(Twisted_BM):
         - cv_s_times: (B, S, 1) : CV times
         - cv_s_times: (B, S, 1) : loss coefficients associated to CV times
         - cv_net: CV net
-        - ratio_iter : float in [0,1] : annealing parameter used to scale the cost term in control variate target
+        - factor_state_cost : float in [0,1] : annealing parameter used to scale the cost term in control variate target
 
         - target : (B, dim) if method is 'gsbm' else (B*S, dim)
         """
@@ -246,7 +246,7 @@ class Twisted_BM_GeneralCost(Twisted_BM):
                 if fb == 'f':
                     mask_cost = (t / self.T < self.max_t_cost).to(x1.dtype)
                     target = x1
-                    target -= mask_cost * ratio_iter * mask_s * (self.T - s_times) * (self.T - t) * grad_cost
+                    target -= mask_cost * factor_state_cost * mask_s * (self.T - s_times) * (self.T - t) * grad_cost
                     if cv_net is not None:
                         # first cv term : - A_cv * (T-t) * (x1-z_t)
                         target_cv = -A_cv * (self.T - t) * (x1 - z_t)
@@ -255,7 +255,7 @@ class Twisted_BM_GeneralCost(Twisted_BM):
                         target_cv -= B_cv * coeff_cv_s * (self.T - t) * (x1 - z_cv_s)
 
                         # third term : -C_cv * valid_mask_s * (T-t)**2 * (T-s_cost) * nabla V_s_cost(z_s_cost)
-                        target_cv -= mask_cost * ratio_iter * mask_s * C_cv * coeff_cv_target_s * (self.T - t) * (
+                        target_cv -= mask_cost * factor_state_cost * mask_s * C_cv * coeff_cv_target_s * (self.T - t) * (
                                 self.T - s_times) * grad_cost
 
                         # add to target
@@ -263,7 +263,7 @@ class Twisted_BM_GeneralCost(Twisted_BM):
                 else:
                     mask_cost = (t / self.T > self.min_t_cost).to(x0.dtype)
                     target = x0
-                    target -= mask_cost * ratio_iter * mask_s * s_times * t * grad_cost
+                    target -= mask_cost * factor_state_cost * mask_s * s_times * t * grad_cost
                     if cv_net is not None:
                         # first cv term : - A_cv * t * (x0-z_t)
                         target_cv = -A_cv * t * (x0 - z_t)
@@ -272,7 +272,7 @@ class Twisted_BM_GeneralCost(Twisted_BM):
                         target_cv += B_cv * coeff_cv_s * t * (x0 - z_cv_s)
 
                         # third term : + C_cv * valid_mask_s * t**2 * s_cost * nabla V_s_cost(z_s_cost)
-                        target_cv += mask_cost * ratio_iter * C_cv * coeff_cv_target_s * t * mask_s * s_times * grad_cost
+                        target_cv += mask_cost * factor_state_cost * C_cv * coeff_cv_target_s * t * mask_s * s_times * grad_cost
 
                         # add to target
                         target += target_cv
@@ -281,7 +281,7 @@ class Twisted_BM_GeneralCost(Twisted_BM):
                 if fb == 'f':
                     mask_cost = (t / self.T < self.max_t_cost)
                     target = (x1 - z_t) / (self.T - t)
-                    target -= mask_cost.to(x1.dtype) * ratio_iter * mask_s * (self.T - s_times) * grad_cost
+                    target -= mask_cost.to(x1.dtype) * factor_state_cost * mask_s * (self.T - s_times) * grad_cost
                     if cv_net is not None:
                         # first cv term : - A_cv * (x1-z_t)
                         target_cv = - A_cv * (x1 - z_t)
@@ -290,7 +290,7 @@ class Twisted_BM_GeneralCost(Twisted_BM):
                         target_cv -= B_cv * coeff_cv_s * (x1 - z_cv_s)
 
                         # third term : - C_cv * valid_mask_s * (T-t) * (T-s_cost) * nabla V_s_cost(z_s_cost)
-                        target_cv -= mask_cost.to(x1.dtype) * ratio_iter * C_cv * mask_s * coeff_cv_target_s * (
+                        target_cv -= mask_cost.to(x1.dtype) * factor_state_cost * C_cv * mask_s * coeff_cv_target_s * (
                                 self.T - s_times) * grad_cost
 
                         # add to target
@@ -299,7 +299,7 @@ class Twisted_BM_GeneralCost(Twisted_BM):
                 else:
                     mask_cost = (t / self.T > self.min_t_cost)
                     target = (x0 - z_t) / t
-                    target -= mask_cost.to(x0.dtype) * ratio_iter * mask_s * s_times * grad_cost
+                    target -= mask_cost.to(x0.dtype) * factor_state_cost * mask_s * s_times * grad_cost
 
                     if cv_net is not None:
                         # first cv term : - A_cv * (x0-z_t)
@@ -310,7 +310,7 @@ class Twisted_BM_GeneralCost(Twisted_BM):
 
                         # third term : + C_cv * t * s_cost * nabla V_s_cost(z_s_cost)
                         target_cv += mask_cost.to(
-                            x0.dtype) * ratio_iter * C_cv * mask_s * coeff_cv_target_s * s_times * grad_cost
+                            x0.dtype) * factor_state_cost * C_cv * mask_s * coeff_cv_target_s * s_times * grad_cost
 
                         # add to target
                         target += target_cv

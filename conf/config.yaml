@@ -101,10 +101,10 @@ bidir:
   finetune_cv_lr: 1e-5     # learning rate for control variate network (finetuning)
   finetune_start_direction: f # direction to start with at the finetuning stage
 
-## TSBM tricks
+## TSBM specific tricks
 use_state_cost_annealing: True          # if True, the TSBM state cost term is annealed at the first outer iteration (unidir) or at the pretraining stage (bidir)
 max_epoch_annealing: 1200           # number of epochs used for annealing (needs to be lower than the number of training epochs)
-factor_state_cost: 0.9            # maximal rescaling factor for the state cost term : this is active even without annealing
+factor_state_cost: 0.9            # rescaling factor for the state cost term : this is active even without annealing
 max_t_cost: 0.9                     # whenever t > max_t_cost with dir='f', we use the GSBM regression target
 min_t_cost: 0.1                     # whenever t < min_t_cost with dir='b', we use the GSBM regression target
 

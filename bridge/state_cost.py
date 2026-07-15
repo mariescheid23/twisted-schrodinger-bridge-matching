@@ -31,23 +31,19 @@ class ZeroStateCost(torch.nn.Module):
 # ------------------------------ Quadratic State Cost (discrete time) ---------------------------------------
 
 class QuadraticStateCost(torch.nn.Module):
-    def __init__(self, dim, t_final, cost_std, y_times, device, y_cfg, attr=1.0, ent=0., cgst=0.,
-                 num_s_per_t=1):
+    def __init__(self, dim, t_final, cost_std, y_times, device, y_cfg, attr=1.0):
         super().__init__()
-        """Mean square attraction cost given prior samples.
+        """Mean square attraction cost based on observed samples.
         
-        - attr: float. Reweighting of the attraction cost.
-        - ent: float. Reweighting of the entropy cost.
-        - cgst: float. Reweighting of the congestion cost.
+        - attr: float (>0). Weight of the attraction cost.
+        
         By default: combined with Gaussian/GMM samples."""
 
         self.attr = attr
-        self.ent = ent
-        self.cgst = cgst
+        assert self.attr > 0
 
         self.dim = dim
         self.t_final = t_final
-        self.num_s_per_t = num_s_per_t
         self.cost_std = cost_std
 
         self.device = device
@@ -57,7 +53,7 @@ class QuadraticStateCost(torch.nn.Module):
         self.y_list = []  # list of y samples per cost time -> to be filled on cpu...
 
         # building Gaussian/GMM samples: DEFAULT setting
-        assert y_cfg['setting'] == 'default', 'The quadratic cost only works with Gaussian samples.'
+        assert y_cfg['setting'] == 'gaussian_or_gmm', 'The quadratic cost only works with Gaussian/GMM samples.'
         self.build_gaussian_samples(y_cfg['y_types'], y_cfg['y_centers'], y_cfg['y_vars'],
                                     y_cfg['y_nbs'], y_cfg['seed'])
 
@@ -116,26 +112,10 @@ class QuadraticStateCost(torch.nn.Module):
         """
         (T, D) = xt.shape[-2:]
         assert t.shape == (T,)
-        # assert self.attr > 0
 
         V = self.attr * self.attraction_cost(xt, t)
-
-        cost_times = self.y_times[t]  # (T,)
-
-        if imf_train:
-            # used in Markovian projection training
-            if self.ent > 0:
-                V = V + self.ent * batch_entropy_cost(xt, cost_times, cond_sampler, self.num_s_per_t)
-            elif self.cgst > 0:
-                V = V + self.cgst * batch_congestion_cost(xt, cost_times, cond_sampler, self.num_s_per_t)
-        else:
-            # used in KL loss evaluation or conditional sampler fitting
-            if self.ent > 0:
-                V = V + self.ent * entropy_cost(xt, cost_times, cond_sampler)
-            elif self.cgst > 0:
-                V = V + self.cgst * congestion_cost(xt)
-
         assert V.shape == xt.shape[:-1]
+
         return V
 
 
@@ -228,6 +208,7 @@ def obstacle_cost_drunken_spider(xt):
         for xy, width, height in zip(*obstacle_cfg_drunken_spider())
     )
 
+
 def obstacle_cfg_gmm(dim=2):
     base_centers = [[6., 6.], [6., -6.], [-6., -6.]]
 
@@ -253,7 +234,6 @@ def obstacle_cfg_vneck():
     c_sq = 0.36
     coef = 5
     return c_sq, coef
-
 
 
 def obstacle_cost_gmm(xt, mult_const=1000.0, scale_x=1.5, scale_y=1.5, radius=1.5, width_mult=1.0, ):
@@ -390,7 +370,7 @@ def obstacle_cost_vneck(xt, mult_const=1.0, margin_scale=1.0, inside_scale=5.0, 
         dim_scale = math.sqrt(D - 1.0)
         return dim_scale * mult_const * (boundary_cost + inside_cost).reshape(*shape_batch)
     else:
-        margin_scale=5.0
+        margin_scale = 5.0
         opening_sq = xt[..., :D - 1].square().mean(dim=-1)
         transverse_sq = xt[..., -1].square()
 
@@ -407,7 +387,7 @@ def obstacle_cost_vneck(xt, mult_const=1.0, margin_scale=1.0, inside_scale=5.0, 
 # INTERACTION cost functions: BATCHED versions (Markovian projection)
 
 def batch_entropy_cost(xt, t,
-                             cond_sampler, S, stabilize=True):
+                       cond_sampler, S, stabilize=True):
     """
     Args:
     - xt: (B*S, D)
@@ -499,8 +479,8 @@ def batch_entropy_cost_wrong(xt, t, cond_sampler, S, stabilize=True):
         )
 
     normals = Normal(
-    mean_t,
-    gamma_t.expand(-1, -1, D),
+        mean_t,
+        gamma_t.expand(-1, -1, D),
     )
     indep_normals = Independent(normals, 1)
 
@@ -513,8 +493,8 @@ def batch_entropy_cost_wrong(xt, t, cond_sampler, S, stabilize=True):
         log_pt = log_pt_01.exp().mean(dim=0).log()
         log_pt = chunked_mixture_log_prob(x_flat.unsqueeze(0), mean_t, gamma_t, chunk_size=64, ).squeeze(0)
 
-    #assert not torch.isnan(log_pt).any()
-    #assert log_pt.shape == (M,)
+    # assert not torch.isnan(log_pt).any()
+    # assert log_pt.shape == (M,)
 
     return log_pt.reshape(out_shape)
 
@@ -616,17 +596,17 @@ def spline_entropy_cost(xt, t, spline_sampler, stabilize=True):
     assert gamma_t.shape == (B, T, 1)
 
     normals = Normal(
-    mean_t.reshape(B * T, D),
-    gamma_t.reshape(B * T, 1) * torch.ones(B * T, D, device=spline_sampler.device),
+        mean_t.reshape(B * T, D),
+        gamma_t.reshape(B * T, 1) * torch.ones(B * T, D, device=spline_sampler.device),
     )
     indep_normals = Independent(normals, 1)
 
-    #evaluate log-prob of all `B*N` samples at each timestep w.r.t. `B` Gaussians
+    # evaluate log-prob of all `B*N` samples at each timestep w.r.t. `B` Gaussians
     xxt = xt.unsqueeze(2).expand(-1, -1, B, -1, -1)
     assert xxt.shape == (B, N, B, T, D)
 
     log_pt_01 = indep_normals.log_prob(xxt.reshape(B * N, B * T, D)).reshape(B * N, B, T)
-    #B*N : all xt, B : nb of couplings, T: nb of timesteps
+    # B*N : all xt, B : nb of couplings, T: nb of timesteps
 
     if stabilize:
         log_pt = torch.logsumexp(log_pt_01 - math.log(B), dim=1).reshape(B, N, T)
@@ -634,7 +614,7 @@ def spline_entropy_cost(xt, t, spline_sampler, stabilize=True):
         pt = log_pt_01.exp().mean(dim=1)  # (B*N, T)
         log_pt = pt.log().reshape(B, N, T)
 
-    #log_pt = chunked_mixture_log_prob(xt.reshape(B * N, T, D), mean_t, gamma_t, chunk_size=64, ).reshape(B, N, T)
+    # log_pt = chunked_mixture_log_prob(xt.reshape(B * N, T, D), mean_t, gamma_t, chunk_size=64, ).reshape(B, N, T)
 
     assert not torch.isnan(log_pt).any()
     assert log_pt.shape == (B, N, T)
@@ -703,210 +683,6 @@ def congestion_cost(xt):
     assert congestion.shape == xt.shape[:-1]
     return congestion
 
-
-class KLStateCost(torch.nn.Module):
-    """
-    Discrete KL snapshot cost.
-
-    For snapshot k:
-        mu_k(x) = (1/M_k) sum_m N(x; y_m^(k), sigma^2 I)
-
-    This class returns the pointwise cross-entropy potential
-
-        -log mu_k(x)
-        = d/2 log(2 pi sigma^2)
-          + log M_k
-          - logsumexp_m(-||x-y_m^(k)||^2 / (2 sigma^2))
-
-    If ent > 0, the existing entropy estimator adds ent * log p_t(x).
-    Thus attr=1, ent=1, include_constants=True corresponds to the
-    pointwise KL decomposition log p_t(x) - log mu_k(x).
-    """
-
-    def __init__(self, dim, t_final, kernel_std=None, y_times=None, device=None, data_path=None, obs_list=None,
-                 attr=1.0, ent=0.0, cgst=0.0, num_s_per_t=1, max_points_per_time=None, obs_chunk_size=1024, seed=0,
-                 include_constants=True, obs_keys=None, cost_std=None, y_cfg=None, ):
-
-        super().__init__()
-        self.dim = int(dim)
-        self.t_final = float(t_final)
-        self.device = device
-        self.attr = float(attr)
-        self.ent = float(ent)
-        self.cgst = float(cgst)
-        self.num_s_per_t = int(num_s_per_t)
-
-        self.kernel_std = float(kernel_std)
-        self.sigma2 = self.kernel_std ** 2
-        self.obs_chunk_size = int(obs_chunk_size)
-        self.include_constants = bool(include_constants)
-
-        self.K = len(y_times)
-        self.y_times = torch.tensor(y_times, dtype=torch.float32, device=device)
-
-        raw_list = self._load_snapshots(data_path, obs_list, obs_keys, y_cfg, seed)
-        rng = np.random.default_rng(seed)
-
-        self.y_list = []
-        for k, y in enumerate(raw_list):
-            y_np = y.detach().cpu().numpy() if isinstance(y, torch.Tensor) else np.asarray(y)
-            y_np = y_np.astype(np.float32)
-            if max_points_per_time is not None and y_np.shape[0] > max_points_per_time:
-                idx = rng.choice(y_np.shape[0], size=max_points_per_time, replace=False)
-                y_np = y_np[idx]
-            self.y_list.append(torch.from_numpy(y_np).to(device))
-
-        self.gaussian_const = 0.5 * self.dim * math.log(2.0 * math.pi * self.sigma2)
-
-    def _load_snapshots(self, data_path, obs_list, obs_keys, y_cfg, seed):
-        if obs_list is not None:
-            return obs_list
-
-        if y_cfg is not None:
-            return self._build_gaussian_snapshots(y_cfg, seed)
-
-        payload = np.load(data_path, allow_pickle=False)
-        files = list(payload.files)
-
-        if obs_keys is not None:
-            keys = [str(k) for k in obs_keys]
-            return [payload[k] for k in keys]
-
-        numeric_keys = sorted([k for k in files if k.isdigit()], key=lambda x: int(x))
-        if numeric_keys:
-            if len(numeric_keys) == self.K + 2:
-                numeric_keys = numeric_keys[1:-1]
-
-            return [payload[k] for k in numeric_keys]
-
-        raise ValueError("Could not infer snapshots from npz.")
-
-    def _build_gaussian_snapshots(self, y_cfg, seed):
-        y_types = y_cfg["y_types"]
-        y_centers = y_cfg["y_centers"]
-        y_vars = y_cfg["y_vars"]
-        y_nbs = y_cfg["y_nbs"]
-
-        raw_list = []
-        for i in range(self.K):
-            distr = Gaussian if y_types[i] == "gaussian" else GaussianMixture
-            generator = torch.Generator()
-            generator.manual_seed(seed + i)
-
-            p = distr(y_centers[i], y_vars[i], device="cpu", generator=generator)
-            y = p(y_nbs[i])
-
-            raw_list.append(y)
-
-        return raw_list
-
-    def _sqdist(self, x, y):
-        x2 = (x ** 2).sum(dim=-1, keepdim=True)
-        y2 = (y ** 2).sum(dim=-1).unsqueeze(0)
-        return (x2 + y2 - 2.0 * x @ y.T).clamp_min(0.0)
-
-    def _neg_log_mu(self, x, y):
-        y = y.to(device=x.device, dtype=x.dtype)
-        running = None
-
-        for y_chunk in y.split(self.obs_chunk_size, dim=0):
-            logits = -self._sqdist(x, y_chunk) / (2.0 * self.sigma2)
-            chunk_lse = torch.logsumexp(logits, dim=1)
-            running = chunk_lse if running is None else torch.logaddexp(running, chunk_lse)
-
-        out = math.log(y.shape[0]) - running
-        if self.include_constants:
-            out = out + self.gaussian_const
-        return out
-
-    def attraction_cost(self, xt, t):
-        """
-        Accepted shapes:
-        1. xt: (N, D), t: scalar / (1,) / (N,)
-           Many particles evaluated at one or several discrete snapshot indexes.
-
-        2. xt: (..., K_eval, D), t: (K_eval,)
-           A tensor with an explicit cost-time axis in the second-to-last dimension.
-           Each xt[..., j, :] is evaluated against snapshot index t[j].
-
-        Ambiguous calls like xt=(B, S, D), t=scalar are rejected. If I want many
-        samples at one cost time I should flatten first: xt.reshape(B*S, D), t.expand(B*S).
-        """
-        if xt.shape[-1] != self.dim:
-            raise ValueError(f"Expected xt.shape[-1] == dim={self.dim}, got xt.shape={tuple(xt.shape)}.")
-
-        t = torch.as_tensor(t, device=xt.device).reshape(-1).long()
-
-        # Case 1: many particles, no explicit time axis.
-        if xt.ndim == 2:
-            n = xt.shape[0]
-
-            if t.numel() == 1:
-                t = t.expand(n)
-            elif t.numel() != n:
-                raise ValueError(
-                    "For xt with shape (N, D), t must be scalar, length 1, " f"or length N. Got xt.shape={tuple(xt.shape)}, t.shape={tuple(t.shape)}.")
-
-            if torch.any((t < 0) | (t >= self.K)):
-                raise ValueError(f"Discrete KL snapshot indexes must be in [0, {self.K - 1}].")
-
-            out = torch.zeros(n, device=xt.device, dtype=xt.dtype)
-            for k in torch.unique(t).detach().cpu().tolist():
-                idx = t == int(k)
-                out[idx] = self._neg_log_mu(xt[idx], self.y_list[int(k)])
-            return out
-
-        # Case 2: explicit cost-time axis.
-        if xt.ndim < 3:
-            raise ValueError(f"Expected xt to have shape (N, D) or (..., K_eval, D), got {tuple(xt.shape)}.")
-
-        K_eval, D = xt.shape[-2:]
-        if D != self.dim:
-            raise ValueError(f"Expected last dimension D={self.dim}, got xt.shape={tuple(xt.shape)}.")
-
-        if t.numel() != K_eval:
-            raise ValueError(
-                "For xt with shape (..., K_eval, D), t must have length K_eval. "
-                f"Got xt.shape={tuple(xt.shape)}, K_eval={K_eval}, t.shape={tuple(t.shape)}. "
-                "If this is many samples at one cost time, flatten xt to (N, D)."
-            )
-
-        if torch.any((t < 0) | (t >= self.K)):
-            raise ValueError(f"Discrete KL snapshot indexes must be in [0, {self.K - 1}].")
-
-        out = torch.zeros(xt.shape[:-1], device=xt.device, dtype=xt.dtype)
-        batch_shape = xt.shape[:-2]
-
-        for j in range(K_eval):
-            k = int(t[j].item())
-            xj = xt[..., j, :].reshape(-1, self.dim)
-            out[..., j] = self._neg_log_mu(xj, self.y_list[k]).reshape(batch_shape)
-
-        return out
-
-    def forward(self, xt, t, cond_sampler=None, imf_train=False):
-        V = self.attr * self.attraction_cost(xt, t)
-
-        cost_times = self.y_times[t.long().to(self.y_times.device)]
-
-        if imf_train:
-            if self.ent > 0:
-                V = V + self.ent * batch_entropy_cost(xt, cost_times, cond_sampler, self.num_s_per_t)
-            elif self.cgst > 0:
-                V = V + self.cgst * batch_congestion_cost(xt, cost_times, cond_sampler, self.num_s_per_t)
-        else:
-            if self.ent > 0:
-                V = V + self.ent * entropy_cost(xt, cost_times, cond_sampler)
-            elif self.cgst > 0:
-                V = V + self.cgst * congestion_cost(xt)
-
-        if V.shape != xt.shape[:-1]:
-            raise RuntimeError(
-                f"KLStateCost returned shape {tuple(V.shape)}, expected {tuple(xt.shape[:-1])}.")
-
-        return V
-
-
 class TrajNetPotential(torch.nn.Module):
     def __init__(self, dim, t_final, h=0.1, beta=1, device=None, data_path=None, obs_list=None,
                  y_cfg=None, y_times=None, obs_keys=None, include_endpoints=True,
@@ -939,7 +715,7 @@ class TrajNetPotential(torch.nn.Module):
             y_np = y.detach().cpu().numpy() if isinstance(y, torch.Tensor) else np.asarray(y)
             y_np = y_np.astype(np.float32)  # (L_k, D)
 
-            if (ratio_obs is not None) :
+            if (ratio_obs is not None):
                 # - we keep all samples from the boundary marginals
                 # - we only keep ratio_obs% of the samples from the intermediate marginals
                 n_obs = int(y_np.shape[0] * float(ratio_obs)) if (k not in [0, self.K - 1]) else 0
@@ -1118,8 +894,8 @@ class TrajNetPotential(torch.nn.Module):
         t_times_before = self.y_times[t_index_before]  # (T,)
 
         # Validity masks
-        mask_before = t_index_before != 0                 # (T,)
-        mask_after = t_index_after != self.K - 1          # (T,)
+        mask_before = t_index_before != 0  # (T,)
+        mask_after = t_index_after != self.K - 1  # (T,)
 
         # compute the state cost after & before t
         V_before = self.weight * self.attraction_cost(xt, t_index_before)  # (*, T)

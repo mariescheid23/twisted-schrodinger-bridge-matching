@@ -1223,7 +1223,8 @@ class TSBM_Spline(TSBM):
                                        first_it=first_it, eps=self.eps, verbose=True, )
 
         # Save the plots in 2D
-        self.plotter.plot_gpath_2d(vi_results, n, fb, index_batch)
+        if self.args.dim==2:
+            self.plotter.plot_gpath_2d(vi_results, n, fb, index_batch)
 
         # Build output
         xt = gpath.mean.xt.detach().cpu().clone()

@@ -4,7 +4,7 @@ from tqdm import trange
 
 from .interp1d import *
 
-"""Inspired from https://github.com/facebookresearch/generalized-schrodinger-bridge-matching/blob/main/gsbm/gaussian_path.py"""
+# Inspired from https://github.com/facebookresearch/generalized-schrodinger-bridge-matching/blob/main/gsbm/gaussian_path.py
 
 
 class EndPointSpline(torch.nn.Module):

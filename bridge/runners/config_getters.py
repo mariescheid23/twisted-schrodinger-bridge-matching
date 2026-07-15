@@ -17,19 +17,6 @@ def worker_init_fn(worker_id):
     torch.cuda.manual_seed_all(worker_id)
 
 
-def get_plotter(runner, args):
-    state_cost_tag = getattr(args, COST_NAME)
-    if state_cost_tag in [ZERO, GMM, STUNNEL, VNECK]:
-        return AllTimeStateCostPlotter(runner, args)
-    elif state_cost_tag == QUADRATIC:
-        if args.quad_cost.compute_ground_truth:
-            return GaussianSBPlotter(runner, args)
-        else:
-            return SparseTimeStateCostPlotter(runner, args)
-    elif state_cost_tag == TRAJ_NET:
-        return SparseTimeStateCostPlotter(runner, args)
-
-
 # State cost
 # --------------------------------------------------------------------------------
 COST_NAME = 'cost_name'
@@ -38,7 +25,7 @@ GMM = 'gmm'
 STUNNEL = 'stunnel'
 VNECK = 'vneck'
 QUADRATIC = 'quadratic'
-TRAJ_NET = 'traj_net'
+SINGLE_CELL = 'single_cell'
 
 
 def get_state_cost(args):
@@ -55,9 +42,6 @@ def get_state_cost(args):
                                device=args.device,
                                y_cfg=args.quad_cost.y_cfg,
                                attr=args.quad_cost.attr,
-                               ent=args.quad_cost.ent,
-                               cgst=args.quad_cost.cgst,
-                               num_s_per_t=args.num_s_per_t
                                )
         V.max_t_cost = args.max_t_cost
         V.min_t_cost = args.min_t_cost
@@ -69,33 +53,49 @@ def get_state_cost(args):
                               num_s_per_t=args.num_s_per_t)
         V.max_t_cost = args.max_t_cost
         V.min_t_cost = args.min_t_cost
-    elif state_cost_tag == TRAJ_NET:
+    elif state_cost_tag == SINGLE_CELL:
         V = TrajNetPotential(
             dim=args.dim,
             t_final=args.T,
-            h=args.traj_net.h,
-            beta=args.traj_net.beta,
-            weight=args.traj_net.weight,
+            h=args.single_cell.h,
+            beta=args.single_cell.beta,
+            weight=args.single_cell.weight,
             device=args.device,
             data_path=(
-                hydra.utils.to_absolute_path(args.traj_net.data_path)
-                if args.traj_net.get("data_path", None) is not None
+                hydra.utils.to_absolute_path(args.single_cell.data_path)
+                if args.single_cell.get("data_path", None) is not None
                 else None
             ),
             obs_list=None,
-            y_cfg=args.traj_net.get("y_cfg", None),
-            y_times=args.traj_net.y_times,
-            ratio_obs=args.traj_net.get("ratio_obs", None),
-            neighbor_order=args.traj_net.get("neighbor_order", 5),
-            obs_keys=args.traj_net.get("obs_keys", None),
-            include_endpoints=args.traj_net.get("include_endpoints", False),
-            obs_chunk_size=args.traj_net.get("obs_chunk_size", 1024),
+            y_cfg=args.single_cell.get("y_cfg", None),
+            y_times=args.single_cell.y_times,
+            ratio_obs=args.single_cell.get("ratio_obs", None),
+            neighbor_order=args.single_cell.get("neighbor_order", 5),
+            obs_keys=args.single_cell.get("obs_keys", None),
+            include_endpoints=args.single_cell.get("include_endpoints", False),
+            obs_chunk_size=args.single_cell.get("obs_chunk_size", 1024),
             seed=args.seed,
         )
         V.max_t_cost = args.max_t_cost
         V.min_t_cost = args.min_t_cost
 
     return V
+
+
+# Plotter
+# --------------------------------------------------------------------------------
+
+def get_plotter(runner, args):
+    state_cost_tag = getattr(args, COST_NAME)
+    if state_cost_tag in [ZERO, GMM, STUNNEL, VNECK]:
+        return AllTimeStateCostPlotter(runner, args)
+    elif state_cost_tag == QUADRATIC:
+        if args.quad_cost.ground_truth_available:
+            return GaussianSBPlotter(runner, args)
+        else:
+            return SparseTimeStateCostPlotter(runner, args)
+    elif state_cost_tag == SINGLE_CELL:
+        return SparseTimeStateCostPlotter(runner, args)
 
 
 # Model
@@ -134,7 +134,6 @@ def get_control_variate_model(args):
 # --------------------------------------------------------------------------------
 
 def get_optimizer(net, cv_net, score_lr, cv_lr):
-
     optimizer_args = [
         {"params": net.parameters(), "lr": score_lr, "weight_decay": 0.},
     ]
@@ -181,40 +180,10 @@ def _split_train_test_rows(x, train_n, test_n, seed):
 
 
 def get_train_and_test_datasets(args):
-    # dataset_tag = getattr(args.dataset, DATASET)
-
-    load_data = args.dataset.load_data
-    data_dir = hydra.utils.to_absolute_path(args.paths.data_dir_name)
-
-    # To support different tags 0 and 1 
-    dataset_tag = getattr(args.dataset, DATASET, None)
-    dataset_tag_0 = getattr(args.dataset, "data_name_0", dataset_tag)
-    dataset_tag_1 = getattr(args.dataset, "data_name_1", dataset_tag)
-
-    if dataset_tag_0 in [DATASET_GAUSSIAN, DATASET_GMM] and dataset_tag_1 in [DATASET_GAUSSIAN, DATASET_GMM]:
-        Distr0 = Gaussian if dataset_tag_0 == DATASET_GAUSSIAN else GaussianMixture
-        Distr1 = Gaussian if dataset_tag_1 == DATASET_GAUSSIAN else GaussianMixture
-
-        shape_x = (args.dim,)
-
-        generator = torch.Generator()
-        generator.manual_seed(args.seed)
-        p0 = Distr0(args.dataset.mu_0, args.dataset.var_0, device="cpu", generator=generator)
-
-        generator = torch.Generator()
-        generator.manual_seed(args.seed + 1)
-        p1 = Distr1(args.dataset.mu_1, args.dataset.var_1, device="cpu", generator=generator)
-        x0 = p0(args.dataset.dataset_size + args.dataset.test_dataset_size)
-        init_ds = TensorDataset(x0[:args.dataset.dataset_size])
-        test_init_ds = TensorDataset(x0[args.dataset.dataset_size:])
-
-        x1 = p1(args.dataset.dataset_size + args.dataset.test_dataset_size)
-        final_ds = TensorDataset(x1[:args.dataset.dataset_size])
-        test_final_ds = TensorDataset(x1[args.dataset.dataset_size:])
-
+    dataset_tag = getattr(args.dataset, DATASET)
 
     # GAUSSIAN/GAUSSIAN MIXTURE DATASET
-    elif dataset_tag in [DATASET_GAUSSIAN, DATASET_GMM]:
+    if dataset_tag in [DATASET_GAUSSIAN, DATASET_GMM]:
         Distr = Gaussian if dataset_tag == DATASET_GAUSSIAN else GaussianMixture
 
         shape_x = (args.dim,)

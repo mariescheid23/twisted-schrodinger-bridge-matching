@@ -2,20 +2,19 @@
 
 # Source: https://github.com/facebookresearch/generalized-schrodinger-bridge-matching/blob/main/configs/experiment/gmm.yaml
 
-setting_name: gmm
+setting_name: gmm_2d
 cost_name: gmm
 dim: 2
 
 # data 
 dataset:
-  load_data: False
   data_name: gmm
   mu_0: [[4., 0.], [0., 4.], [-4., 0.,], [0., -4.]]
   mu_1: [[16, 0], [11.31, 11.31], [0, 16,], [-11.31, 11.31], [-16, 0], [-11.31, -11.31], [0, -16], [11.31, -11.31]]
   var_0: 0.5
   var_1: 0.5
-  dataset_size: 2048 #8192
-  test_dataset_size: 1024 #2048
+  dataset_size: 2048
+  test_dataset_size: 1024
 
 # cost
 crowd_navig_cost:
@@ -24,4 +23,5 @@ crowd_navig_cost:
   cgst: 5.   # congestion interaction cost
 
 plot:
+  plot_boundary: True
   lim: 18 # x in [-lim, lim], y in [-lim, lim]

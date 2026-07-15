@@ -1,7 +1,7 @@
 import torch
 import math
 
-"""Taken from https://github.com/facebookresearch/generalized-schrodinger-bridge-matching/blob/main/gsbm/nn.py"""
+# Taken from https://github.com/facebookresearch/generalized-schrodinger-bridge-matching/blob/main/gsbm/nn.py
 
 
 def get_timestep_embedding(timesteps, embedding_dim=128, max_period=10000):

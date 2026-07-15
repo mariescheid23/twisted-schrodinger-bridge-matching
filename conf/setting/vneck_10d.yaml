@@ -1,0 +1,23 @@
+# @package _global_
+
+# Source: https://github.com/facebookresearch/generalized-schrodinger-bridge-matching/blob/main/configs/experiment/vneck.yaml
+
+setting_name: vneck_10d
+cost_name: vneck
+dim: 10
+
+# data 
+dataset:
+  data_name: gaussian
+  mu_0: [-7., -7., -7., -7., -7., -7., -7., -7., -7.,0.]
+  mu_1: [7., 7., 7., 7., 7., 7., 7., 7., 7.,0.]
+  var_0: 0.5
+  var_1: 0.5
+  dataset_size: 2048
+  test_dataset_size: 1024
+
+# cost
+crowd_navig_cost:
+  obs: 10000.  # obstacle cost
+  ent: 0.     # entropy interaction cost
+  cgst: 0.   # congestion interaction cost

@@ -1,12 +1,11 @@
 # @package _global_
 
-setting_name: dsbm_toy
+setting_name: dsbm_gmm
 cost_name: zero
 dim: 2
 
 # data 
 dataset:
-  load_data: False
   data_name: gmm
   mu_0: [[-10., -10.], [-10., 10.]]
   mu_1: [[10., -10.], [10., 10.]]
@@ -16,4 +15,5 @@ dataset:
   test_dataset_size: 2048
 
 plot:
+  plot_boundary: True
   lim: 15 # x in [-lim, lim], y in [-lim, lim]

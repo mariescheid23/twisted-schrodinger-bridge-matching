@@ -21,3 +21,27 @@ crowd_navig_cost:
   obs: 800.  # obstacle cost
   ent: 0.    # entropy interaction cost
   cgst: 0.   # congestion interaction cost
+
+# Checkpoints
+resume_from_checkpoint: False          # if True, provide at least the score ckpt : CV and optimizer ckpts are not necessary
+resume_at_sgd_step: 1                 # SGD iteration where to resume (apply to both unidirectional and bidirectional settings)
+
+## Checkpoints : unidirectional setting
+resume_at_dir: f                                                # training direction where to resume : b or f
+resume_at_outer_iter: 1                                         # IMF outer iteration where to resume (>=1 & <=outer_iters)
+score_checkpoint: null                                          # score network ckpt path
+cv_checkpoint: null                                             # control variate network ckpt path
+optimizer_checkpoint: null                                      # optimizer ckpt path
+
+## Checkpoints : bidirectional setting
+resume_at_stage: pretraining                                    # bidirectional stage where to resume : pretraining or finetuning
+score_checkpoint_pretraining: null                              # score network ckpt path : pretraining
+score_checkpoint_finetuning: null                               # score network ckpt path : finetuning
+cv_checkpoint_pretraining: null                                 # control variate network ckpt path : pretraining
+cv_checkpoint_finetuning: null                                  # control variate network ckpt path : finetuning
+optimizer_checkpoint_pretraining: null                          # optimizer ckpt path : pretraining
+optimizer_checkpoint_finetuning: null                           # optimizer ckpt path : finetuning
+
+# TSBM specific tricks
+use_state_cost_annealing: True          # if True, the TSBM state cost term is annealed at the first outer iteration (unidir) or at the pretraining stage (bidir)
+factor_state_cost: 0.9                  # rescaling factor for the TSBM state cost term : this is active even without annealing

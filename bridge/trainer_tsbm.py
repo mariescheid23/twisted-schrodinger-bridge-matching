@@ -50,7 +50,7 @@ class TSBM:
         self.eps = self.args.eps_train
         self.eps_test = self.args.eps_test
         self.sigma = self.args.sigma
-        self.use_bidir = self.args.use_bidir
+        self.use_bidir = bool(self.args.use_bidir)
 
         # train/test params
         self.N = int(self.args.train_num_steps)  # (num_steps+1) = number of time-steps on (0,T)

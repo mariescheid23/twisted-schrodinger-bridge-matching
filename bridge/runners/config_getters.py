@@ -113,7 +113,7 @@ def get_score_model(args):
             time_embed_dim=args.model.time_embed_dim,
             activate_final=args.model.activate_final,
             t_final=args.T,
-            share_fb_embedding=args.share_fb_embedding,
+            share_fb_embedding=bool(args.share_fb_embedding),
         )
 
     return net

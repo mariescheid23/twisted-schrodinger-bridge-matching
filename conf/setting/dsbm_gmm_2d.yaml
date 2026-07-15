@@ -17,3 +17,24 @@ dataset:
 plot:
   plot_boundary: True
   lim: 15 # x in [-lim, lim], y in [-lim, lim]
+
+# Checkpoints
+resume_from_checkpoint: True          # if True, provide at least the score ckpt : optimizer ckpt is not necessary
+resume_at_sgd_step: 1                 # SGD iteration where to resume (apply to both unidirectional and bidirectional settings)
+
+## Checkpoints : unidirectional setting
+resume_at_dir: f                                                    # training direction where to resume : b or f
+resume_at_outer_iter: 5                                             # IMF outer iteration where to resume (>=1 & <=outer_iters)
+score_checkpoint: checkpoints/2d_zero_potential/dsbm_gmm_2d.ckpt    # score network ckpt path
+optimizer_checkpoint: null                                          # optimizer ckpt path
+
+## Checkpoints : bidirectional setting
+resume_at_stage: finetuning                                                     # bidirectional stage where to resume : pretraining or finetuning
+score_checkpoint_pretraining: null                                              # score network ckpt path : pretraining
+score_checkpoint_finetuning: checkpoints/2d_zero_potential/dsbm_gmm_2d.ckpt     # score network ckpt path : finetuning
+optimizer_checkpoint_pretraining: null                                          # optimizer ckpt path : pretraining
+optimizer_checkpoint_finetuning: null                                           # optimizer ckpt path : finetuning
+
+# TSBM specific tricks (not used here)
+use_state_cost_annealing: False          # if True, the TSBM state cost term is annealed at the first outer iteration (unidir) or at the pretraining stage (bidir)
+factor_state_cost: 1.0                   # rescaling factor for the TSBM state cost term : this is active even without annealing

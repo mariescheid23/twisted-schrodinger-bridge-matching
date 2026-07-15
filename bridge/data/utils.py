@@ -36,6 +36,8 @@ class GaussianMixture(Gaussian):
 # -------------------------- ANALYTICAL GAUSSIAN SB SETTING --------------------------------------------
 
 class GaussianSB:
+    """Ground truth SB class associated to the discrete_single setting, for which SB computations are tractable."""
+
     def __init__(self, args, t_sample, cost_std, y):
         super().__init__()
         self.device = args.device

@@ -10,6 +10,7 @@ spline:
   n_grid: 1024 # size of 1D grid on [0,T] to save the values of std spline for sampling s|t (only used in TSBM)
 
   ## spline optimization
+  batch_size: 1024                # training batch size (take it large)
   optim: adam                     # adam or sgd (adam works better in practice)
   T: 100                          # number of timesteps sampled on (0,T)
   N: 4                            # number of trajs per couplings

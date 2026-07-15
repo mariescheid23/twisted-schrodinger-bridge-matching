@@ -12,7 +12,7 @@ class ScoreNetwork(torch.nn.Module):
 
     def __init__(self, data_dim, hidden_dim=128, num_hidden_layers=2, time_embed_dim=128, step_scale=1000,
                  activate_final=False, activation_fn=torch.nn.functional.silu, t_final=1.0,
-                 shared_fb_embedding=False):
+                 share_fb_embedding=False):
         """Constructor for ScoreNetwork with Fourier time embedding.
         Args:
             * data_dim (int): Input data dimension
@@ -23,14 +23,14 @@ class ScoreNetwork(torch.nn.Module):
             * activate_final (boolean) : Whether to apply a final activation step (default is False)
             * activation_fn (constructor): Activation function (default is torch.nn.functional.silu)
             * t_final (float) : Time horizon in SB setting (default is 1.)
-            * shared_fb_embedding (boolean) : Whether to share header for forward and backward directions (default is False)
+            * share_fb_embedding (boolean) : Whether to share header for forward and backward directions (default is False)
         """
         super().__init__()
 
         self.T = t_final
         self.step_scale = step_scale
         self.time_embed_dim = time_embed_dim
-        self.shared_fb_embedding = shared_fb_embedding
+        self.share_fb_embedding = share_fb_embedding
         self.activate_final = activate_final
         self.activation_fn = activation_fn
 
@@ -57,7 +57,7 @@ class ScoreNetwork(torch.nn.Module):
                 "out_layer": torch.nn.Linear(hidden_dim, data_dim),
             })
 
-        if self.shared_fb_embedding:
+        if self.share_fb_embedding:
             self.embedding = make_embedding()  # called once so f and b use the same embedding
         else:
             self.embedding = torch.nn.ModuleDict({
@@ -91,7 +91,7 @@ class ScoreNetwork(torch.nn.Module):
         steps = (t / self.T) * self.step_scale
         t_emb = get_timestep_embedding(steps, embedding_dim=self.time_embed_dim)
 
-        embedding = self.embedding if self.shared_fb_embedding else self.embedding[fb]
+        embedding = self.embedding if self.share_fb_embedding else self.embedding[fb]
 
         t_out = embedding["net_t"](t_emb)
         x_out = embedding["net_x"](x_input)

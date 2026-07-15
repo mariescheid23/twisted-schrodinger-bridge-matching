@@ -40,24 +40,24 @@ paths:
 ## Checkpoints
 save_epoch_stride: 2500  # every ... training epochs, save the nets
 checkpoint_dir: './checkpoints/'
-start_from_checkpoint: False # if True, the training resumes to the indicated IMF stage
+resume_from_checkpoint: False # if True, at least provide the score checkpoint, CV and optimizer ckpts are not necessary
 checkpoint_iter: 1  # SGD iteration to resume (apply to both unidirectional and bidirectional settings)
 
 ### Checkpoints : unidirectional setting
 checkpoint_pass: f  # b or f: training direction to resume
 checkpoint_it: 1    # IMF outer iteration where to resume
-checkpoint: ${checkpoint_dir}/ # score network ckpt path
-checkpoint_cv: ${checkpoint_dir}/ # control variate network ckpt path
-optimizer_checkpoint: ${checkpoint_dir}/ # optimizer ckpt path
+checkpoint: null # score network ckpt path
+checkpoint_cv: null # control variate network ckpt path
+optimizer_checkpoint: null # optimizer ckpt path
 
 ### Checkpoints : bidirectional setting
 checkpoint_stage: pretraining # 'pretraining', 'finetuning' : stage to resume
-checkpoint_pretraining: ${checkpoint_dir}/ # score network ckpt path : pretraining
-checkpoint_finetuning: ${checkpoint_dir}/ # score network ckpt path : finetuning
-checkpoint_cv_pretraining: ${checkpoint_dir}/ # control variate network ckpt path : pretraining
-checkpoint_cv_finetuning: ${checkpoint_dir}/ # control variate network ckpt path : finetuning
-optimizer_checkpoint_pretraining: ${checkpoint_dir}/ # optimizer ckpt path : pretraining
-optimizer_checkpoint_finetuning: ${checkpoint_dir}/ # optimizer ckpt path : finetuning
+checkpoint_pretraining: null # score network ckpt path : pretraining
+checkpoint_finetuning: null # score network ckpt path : finetuning
+checkpoint_cv_pretraining: null # control variate network ckpt path : pretraining
+checkpoint_cv_finetuning: null # control variate network ckpt path : finetuning
+optimizer_checkpoint_pretraining: null # optimizer ckpt path : pretraining
+optimizer_checkpoint_finetuning: null # optimizer ckpt path : finetuning
 
 ## Device
 device: cuda
@@ -103,7 +103,7 @@ bidir:
   finetune_start_direction: f # direction to start with at the finetuning stage
 
 ## TSBM tricks
-use_target_annealing: True          # if True, the state cost target is annealed at the first outer iteration (unidir) or at the pretraining stage (bidir)
+use_target_annealing: True          # if True, the TSBM state cost target term is annealed at the first outer iteration (unidir) or at the pretraining stage (bidir)
 max_epoch_annealing: 1200           # number of epochs used for annealing (needs to be lower than the number of training epochs)
 max_ratio_annealing: 0.9            # maximum rescaling factor before the state cost term : this is active even without annealing
 max_t_cost: 0.9                     # whenever t > max_t_cost with dir='f', we use the GSBM regression target

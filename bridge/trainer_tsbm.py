@@ -19,7 +19,6 @@ from .runners import *
 from .runners.config_getters import get_score_model, get_control_variate_model, get_optimizer, get_plotter, get_logger, \
     get_state_cost
 
-
 DISC_STATE_COSTS = ['quadratic']  # discrete time state cost names
 
 
@@ -60,7 +59,7 @@ class TSBM:
         self.batch_size = int(self.args.batch_size)
         self.loss_param = self.args.loss_param
         self.use_control_variate = self.args.use_control_variate
-        self.resume = self.args.start_from_checkpoint
+        self.resume = self.args.resume_from_checkpoint
 
         # unidirectional training
         self.n_imf = self.args.outer_iters
@@ -154,7 +153,7 @@ class TSBM:
             self.disc_cost_times = self.V.y_times
             self.K = self.V.K
             self.discrete_cfg = {'cost_times': self.disc_cost_times, 'num_cost_times': self.K}
-            print('cfg', self.discrete_cfg)
+            self.accelerator.print('cfg', self.discrete_cfg)
             self.V.get_num_cost_times_per_t = self.get_num_cost_times_per_t
         else:
             self.disc_cost_times = None
@@ -196,7 +195,7 @@ class TSBM:
             self.checkpoint_pass = self.starting_direction
             self.checkpoint_stage = 'pretraining'
             self.step = 1
-            print("Starting training from scratch.")
+            self.accelerator.print("Starting training from scratch.")
             return
 
         # Resume from given checkpoints
@@ -210,34 +209,42 @@ class TSBM:
             assert self.checkpoint_stage in ["pretraining", "finetuning"]
 
             if self.checkpoint_stage == "pretraining":
-                assert self.args.checkpoint_pretraining is not None
+                assert self.args.checkpoint_pretraining is not None, 'Pretraining score ckpt is not given.'
                 self.checkpoint_pretraining = hydra.utils.to_absolute_path(self.args.checkpoint_pretraining)
-                self.optimizer_checkpoint_pretraining = hydra.utils.to_absolute_path(
-                    self.args.optimizer_checkpoint_pretraining)
 
-                if self.use_control_variate:
+                if self.args.optimizer_checkpoint_pretraining is not None:
+                    self.optimizer_checkpoint_pretraining = hydra.utils.to_absolute_path(
+                        self.args.optimizer_checkpoint_pretraining)
+
+                if self.use_control_variate and self.args.checkpoint_cv_pretraining is not None:
                     self.checkpoint_cv_pretraining = hydra.utils.to_absolute_path(self.args.checkpoint_cv_pretraining)
 
             if self.checkpoint_stage == "finetuning":
-                assert self.args.checkpoint_finetuning is not None
+                assert self.args.checkpoint_finetuning is not None, 'Finetuning score ckpt is not given.'
                 self.checkpoint_finetuning = hydra.utils.to_absolute_path(self.args.checkpoint_finetuning)
-                self.optimizer_checkpoint_finetuning = hydra.utils.to_absolute_path(
-                    self.args.optimizer_checkpoint_finetuning)
 
-                if self.use_control_variate:
+                if self.args.optimizer_checkpoint_finetuning is not None:
+                    self.optimizer_checkpoint_finetuning = hydra.utils.to_absolute_path(
+                        self.args.optimizer_checkpoint_finetuning)
+
+                if self.use_control_variate and self.args.checkpoint_cv_finetuning is not None:
                     self.checkpoint_cv_finetuning = hydra.utils.to_absolute_path(self.args.checkpoint_cv_finetuning)
 
-            print(
+            self.accelerator.print(
                 f"Resuming bidirectional training at stage {self.checkpoint_stage}, SGD step {self.step}")
 
         # Unidirectional setting
         else:
+            assert self.args.checkpoint is not None, 'Score ckpt is not given.'
             self.checkpoint = hydra.utils.to_absolute_path(self.args.checkpoint)
-            if self.use_control_variate:
-                self.checkpoint_cv = hydra.utils.to_absolute_path(self.args.checkpoint_cv)
-            self.optimizer_checkpoint = hydra.utils.to_absolute_path(self.args.optimizer_checkpoint)
 
-            print(
+            if self.args.optimizer_checkpoint is not None:
+                self.optimizer_checkpoint = hydra.utils.to_absolute_path(self.args.optimizer_checkpoint)
+
+            if self.use_control_variate and self.args.checkpoint_cv is not None:
+                self.checkpoint_cv = hydra.utils.to_absolute_path(self.args.checkpoint_cv)
+
+            self.accelerator.print(
                 f"Resuming unidirectional training at outer iteration {self.checkpoint_it}/{self.n_imf}, "
                 f"in direction {self.checkpoint_pass}, SGD step {self.step}.")
 
@@ -265,8 +272,9 @@ class TSBM:
             except:
                 state_dict = torch.load(score_ckpt)
                 score_net_f_b.load_state_dict(get_state_dict(state_dict))
+            self.accelerator.print('Score ckpt loaded !')
 
-            if self.use_control_variate:
+            if self.use_control_variate and cv_ckpt is not None:
                 state_dict_cv = torch.load(cv_ckpt)
                 cv_net_f.load_state_dict({
                     k.removeprefix("f."): v
@@ -278,6 +286,7 @@ class TSBM:
                     for k, v in state_dict_cv.items()
                     if k.startswith("b.")
                 })
+                self.accelerator.print('Control variate ckpt loaded !')
 
         # Define the networks
         self.net = score_net_f_b
@@ -292,15 +301,17 @@ class TSBM:
             # Bidirectional setting
             cv_net = self.cv_net if self.use_control_variate else None
 
-            if self.resume and self.checkpoint_stage == 'pretraining':
+            if self.checkpoint_stage == 'pretraining':
                 score_lr, cv_lr = self.pretrain_lr, self.pretrain_cv_lr
+                opt_ckpt = getattr(self, "optimizer_checkpoint_pretraining", None)
             else:
                 score_lr, cv_lr = self.finetune_lr, self.finetune_cv_lr
+                opt_ckpt = getattr(self, "optimizer_checkpoint_finetuning", None)
             optimizer = get_optimizer(self.net, cv_net, score_lr, cv_lr)
 
-            if self.resume:
-                state_dict_optimizer = self.optimizer_checkpoint_pretraining if self.checkpoint_stage == "pretraining" else self.optimizer_checkpoint_finetuning
-                optimizer.load_state_dict(torch.load(state_dict_optimizer))
+            if self.resume and opt_ckpt is not None:
+                optimizer.load_state_dict(torch.load(opt_ckpt))
+                self.accelerator.print('Optimizer ckpt loaded !')
 
             if self.use_control_variate:
                 self.net, self.cv_net, self.optimizer = self.accelerator.prepare(self.net, self.cv_net, optimizer, )
@@ -310,12 +321,14 @@ class TSBM:
             # Unidirectional setting
             optimizer_f = get_optimizer(self.net, self.cv_net["f"], self.score_lr, self.cv_lr)
             optimizer_b = get_optimizer(self.net, self.cv_net["b"], self.score_lr, self.cv_lr)
-            self.cv_optimizer = None
+            opt_ckpt = getattr(self, "optimizer_checkpoint", None)
 
-            if self.resume:
-                state_dict_optimizer = torch.load(self.optimizer_checkpoint)
+            if self.resume and opt_ckpt is not None:
+                state_dict_optimizer = torch.load(opt_ckpt)
                 optimizer_f.load_state_dict(state_dict_optimizer["f"])
                 optimizer_b.load_state_dict(state_dict_optimizer["b"])
+                self.accelerator.print('Optimizer ckpt loaded !')
+
             self.optimizer = {'f': optimizer_f, 'b': optimizer_b}
 
             if self.use_control_variate:
@@ -607,7 +620,7 @@ class TSBM:
     def plot_and_test_step(self, i, n, num_iter, fb='f', stage='pretraining'):
         """Run test metrics and do the plotting."""
         self.set_seed(seed=0 + self.accelerator.process_index)
-        print('Running test metrics and plotting...')
+        self.accelerator.print('Running test metrics and plotting...')
         if self.use_bidir:
             for fb_ in ["f", "b"]:
                 test_metrics = self.plotter(i, n, fb_, name_i=f"{stage}_{i}")
@@ -621,7 +634,7 @@ class TSBM:
             if self.accelerator.is_main_process:
                 # test logs
                 self.save_logger.log_metrics(test_metrics, step=self.compute_current_step(i, n, num_iter))
-        print('Running test metrics and plotting: DONE !')
+        self.accelerator.print('Running test metrics and plotting: DONE !')
 
     def get_unidir_train_loss(self, fb, ratio_iter=1.0, n=None, stage=None):
         """[MARKOVIAN PROJECTION]

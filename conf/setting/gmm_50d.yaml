@@ -19,5 +19,5 @@ dataset:
 # cost
 crowd_navig_cost:
   obs: 35.  # obstacle cost
-  ent: 0.     # entropy interaction cost
-  cgst: 0.   # congestion interaction cost
+  ent: 0.   # entropy interaction cost
+  cgst: 0.  # congestion interaction cost

@@ -17,11 +17,11 @@ dataset:
 # cost
 quad_cost:
   attr: 1.                                     # attraction cost
-  ground_truth_available: False                  # ground truth SB is not implemented in this case
-  y_times: [0.4, 1.60]                       # 2 cost times (>0 and <T)
+  ground_truth_available: False                # ground truth SB is not implemented in this case
+  y_times: [0.4, 1.60]                         # 2 cost times (>0 and <T)
   cost_std: 0.05
   y_cfg:                                       # config of observed samples
-    setting: gaussian_or_gmm                    # y_types can only be gmm or gaussian
+    setting: gaussian_or_gmm                   # y_types can only be gmm or gaussian
     y_types: [gaussian, gaussian]
     y_centers: [[-3, 2.5], [5,-7.5]]           # centers of observed samples per cluster
     y_vars: [0.5, 0.5]                         # variance of observed samples per cluster

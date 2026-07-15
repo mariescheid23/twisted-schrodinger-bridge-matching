@@ -20,7 +20,7 @@ dataset:
 crowd_navig_cost:
   obs: 1500.  # obstacle cost
   ent: 0.     # entropy interaction cost
-  cgst: 5.   # congestion interaction cost
+  cgst: 5.    # congestion interaction cost
 
 plot:
   plot_boundary: True

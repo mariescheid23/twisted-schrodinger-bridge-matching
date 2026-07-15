@@ -82,7 +82,7 @@ class TSBM:
 
         # TSBM-specific
         self.use_state_cost_annealing = self.args.use_state_cost_annealing
-        self.max_epoch_annealing = self.args.self.max_epoch_annealing
+        self.max_epoch_annealing = self.args.max_epoch_annealing
         self.factor_state_cost = self.args.factor_state_cost
         self.sample_s = True
         self.num_s_per_t = int(self.args.num_s_per_t)
@@ -357,7 +357,7 @@ class TSBM:
 
         # save control variate network
         if self.use_control_variate:
-            name_cv = f'cv_net_{stage}_{n:03}_{i:07}.ckpt' if self.use_bidir else name_cv = f'cv_net_{fb}_{n:03}_{i:07}.ckpt'
+            name_cv = f'cv_net_{stage}_{n:03}_{i:07}.ckpt' if self.use_bidir else f'cv_net_{fb}_{n:03}_{i:07}.ckpt'
             torch.save(
                 self.accelerator.unwrap_model(self.cv_net).state_dict(),
                 os.path.join(self.ckpt_dir, name_cv),

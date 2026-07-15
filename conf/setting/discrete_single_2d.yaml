@@ -16,16 +16,16 @@ dataset:
 
 # cost
 quad_cost:
-  attr: 1.                      # attraction cost
+  attr: 1.                        # attraction cost
   ground_truth_available: True    # ground truth SB is computed in this case
-  y_times: [0.5]                # only 1 cost time (>0 and <T)
+  y_times: [0.5]                  # only 1 cost time (>0 and <T)
   cost_std: 0.05
-  y_cfg:                        # config of observed samples
-    setting: gaussian_or_gmm    # y_types can only be gmm or gaussian
+  y_cfg:                          # config of observed samples
+    setting: gaussian_or_gmm      # y_types can only be gmm or gaussian
     y_types: [gaussian]
-    y_centers: [ [ 0,10 ] ]     # center of observed samples per cluster
-    y_vars: [ 0.5 ]              # variance of observed samples per cluster
-    y_nbs: [100]                 # number of observed samples per cluster
+    y_centers: [ [ 0,10 ] ]       # center of observed samples per cluster
+    y_vars: [ 0.5 ]               # variance of observed samples per cluster
+    y_nbs: [100]                  # number of observed samples per cluster
     seed: ${seed}
 
 plot:

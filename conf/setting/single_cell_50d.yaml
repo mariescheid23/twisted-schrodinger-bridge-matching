@@ -6,21 +6,19 @@ dim: 50
 
 dataset:
   data_name: eb_npz
-  npz_path: ...
-  boundary_keys: [0, 4]   # replace 4 by your last day key
+  npz_path: reproduce_exp/single_cell_data/dim50/eb_days.npz
+  boundary_keys: [0, 4]
   dataset_size: 2048
   test_dataset_size: 2048
 
 single_cell:
   data_path: ${dataset.npz_path}
-  obs_keys: [0, 1, 2, 3, 4]     # middle days + boundary days
-  y_times: [0., 0.5, 1.0, 1.5, 2.] # here, T=2
-  ratio_obs: 0.25 # only applicable on middle days
-  neighbor_order: 5
-  h: 60
-  beta: 100.0
-  weight: 10
-
-  include_endpoints: True
-
-  obs_chunk_size: 8192
+  obs_keys: [0, 1, 2, 3, 4]             # middle days (1,2,3) + boundary days (0,4)
+  y_times: [0., 0.5, 1.0, 1.5, 2.]      # corresponding observations times on [0,T] (T=2)
+  include_endpoints: True               # does the data include boundaries ?
+  ratio_obs: 0.25                       # ratio of available data on middle days
+  neighbor_order: 5                     # state cost param -> number of neighbors used for attraction
+  h: 60                                 # state cost param -> typic between-particle distance
+  beta: 100.                            # state cost param (20.,100.) -> temperature parameter
+  weight: 10                            # state cost param -> state cost factor
+  obs_chunk_size: 8192                  # state cost param -> chunk size for efficient state cost computation

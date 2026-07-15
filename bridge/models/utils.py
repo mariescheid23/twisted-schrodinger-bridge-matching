@@ -24,3 +24,15 @@ def get_state_dict(state_dict):
         name = k.replace("module.", "")  # remove "module."
         new_state_dict[name] = v
     return new_state_dict
+
+
+class DirectionalScoreWrapper(torch.nn.Module):
+    """Wrapper to evaluate a score network net in time direction fb."""
+
+    def __init__(self, net, fb):
+        super().__init__()
+        self.net = net
+        self.fb = fb
+
+    def forward(self, x, t):
+        return self.net(x, t, fb=self.fb)

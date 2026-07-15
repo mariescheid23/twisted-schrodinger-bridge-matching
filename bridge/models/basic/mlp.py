@@ -3,17 +3,17 @@ import math
 from .layers import MLP
 from .time_embedding import get_timestep_embedding
 from bridge.models.utils import init_bias_uniform_zeros, kaiming_uniform_zeros_
-from ...spline.interp1d import *
 
 
 class ScoreNetwork(torch.nn.Module):
-    """Same Score Network as in GSBM."""
+    """Score Network class.
+
+    This is inspired from https://github.com/facebookresearch/generalized-schrodinger-bridge-matching."""
 
     def __init__(self, data_dim, hidden_dim=128, num_hidden_layers=2, time_embed_dim=128, step_scale=1000,
                  activate_final=False, activation_fn=torch.nn.functional.silu, t_final=1.0,
                  shared_fb_embedding=False):
-        """Constructor fot ScoreNetwork with Fourier time embedding.
-py
+        """Constructor for ScoreNetwork with Fourier time embedding.
         Args:
             * data_dim (int): Input data dimension
             * hidden_dim (int): Width of MLP layers (default is 128)
@@ -23,6 +23,7 @@ py
             * activate_final (boolean) : Whether to apply a final activation step (default is False)
             * activation_fn (constructor): Activation function (default is torch.nn.functional.silu)
             * t_final (float) : Time horizon in SB setting (default is 1.)
+            * shared_fb_embedding (boolean) : Whether to share header for forward and backward directions (default is False)
         """
         super().__init__()
 
@@ -43,7 +44,6 @@ py
                              activate_final=activate_final, activation_fn=activation_fn),
             })
 
-
         def make_net_out():
             return torch.nn.ModuleDict({
                 "layers": torch.nn.ModuleList([
@@ -56,9 +56,9 @@ py
                 ]),
                 "out_layer": torch.nn.Linear(hidden_dim, data_dim),
             })
-        
+
         if self.shared_fb_embedding:
-            self.embedding = make_embedding() # called once so f and b use the same embedding
+            self.embedding = make_embedding()  # called once so f and b use the same embedding
         else:
             self.embedding = torch.nn.ModuleDict({
                 "f": make_embedding(),
@@ -70,23 +70,16 @@ py
             "b": make_net_out(),
         })
 
-
     def apply_net_out(self, net_out, inputs, t_out):
-        """
-        This function takes one head with net_out and applies it to our current hidden state
-        """
-        h = inputs # our current hidden state
+        h = inputs
 
         for layer, layer_post_time_skip in zip(net_out["layers"], net_out["layers_post_time_skip"]):
-            # we iterate on the number of hidden layers
-            h = t_out + layer(self.activation_fn(h)) # we just inject time to our transformed hidden state
-            h = inputs + layer_post_time_skip(self.activation_fn(h)) # now a skip connection for the input
+            h = t_out + layer(self.activation_fn(h))
+            h = inputs + layer_post_time_skip(self.activation_fn(h))
 
         if len(net_out["layers"]) > 0:
-            h = self.activation_fn(h) # one last nonlinearity to be applied at the end of our iterations
-
-        h = net_out["out_layer"](h) # we map h back to data_dim
-
+            h = self.activation_fn(h)
+        h = net_out["out_layer"](h)
         if self.activate_final:
             h = self.activation_fn(h)
 
@@ -166,13 +159,6 @@ class TimeNet(torch.nn.Module):
         if last_weight_init is not None:
             last_weight_init(self.out_layer.weight)
 
-        # OLD CODE : learnable scale to apply on the output
-        # init_scale_tensor = torch.full((dim_out,), init_scale)
-        # if learnable_scale:
-        #    self.log_coeff_scale = torch.nn.Parameter(init_scale_tensor.log())
-        # else:
-        #    self.register_buffer("log_coeff_scale", init_scale_tensor.log())
-
     def forward(self, t):
         steps = (t / self.T) * self.step_scale
         steps = steps.float()
@@ -181,25 +167,22 @@ class TimeNet(torch.nn.Module):
         embed_t = torch.cat([cos_embed_t, sin_embed_t], dim=1)
         for layer in self.hidden_layer:
             embed_t = self.activation(layer(embed_t))
-        out = self.out_layer(embed_t)
-        # out = self.activation(out)
-        # coeff_scale = torch.exp(self.log_coeff_scale)
-        coeff_scale = 1.0
-        return coeff_scale * out
+        return self.out_layer(embed_t)
 
 
 class ControlVariateNetwork(torch.nn.Module):
-    """Light neural network for modeling time-dependent control variate, building upon TimeNet.
+    """Light neural network for modeling time-dependent control variate (either in forward
+     or backward time direction). This is directly building upon TimeNet.
 
-    The control variate is defined by alpha(t,s) with t in [0, t_final]
-    - if forward_or_backward=='f' : s>t, u = (s-t)/(T-t)
+    The control variate function is defined by alpha(t,s) with t in [0, t_final]:
+    - in forward direction : s>t, define the lag u = (s-t)/(T-t)
       -> alpha(t,s) = (T-s) (time_net_0(t) + time_net_1(t)*u + ... + time_net_d(t)*u^d)
-      -> eta(t,s) = (T-s) alpha(t,s) --> eta(t,t) = (T-t)^2*time_net_0(t)
-    - if forward_or_backward=='b' : s<t, u = (s-t)/t
+      -> define eta(t,s) = (T-s) alpha(t,s) --> eta(t,t) = (T-t)^2*time_net_0(t)
+    - in backward direction : s<t, define the lag u = (s-t)/t
       -> alpha(t,s) = s (time_net_0(t) + time_net_1(t)*u + ... + time_net_d(t)*u^d)
-      -> eta(t,s) = s alpha(t,s) --> eta(t,t) = t^2*time_net_0(t)
-
+      -> define eta(t,s) = s alpha(t,s) --> eta(t,t) = t^2*time_net_0(t)
     """
+
     def __init__(self,
                  num_hidden_layers=2,
                  time_embed_dim=128,
@@ -212,7 +195,6 @@ class ControlVariateNetwork(torch.nn.Module):
             * time_embed_dim (int): Width of MLP layers (default is 128)
             * t_final (float) : Time horizon in SB setting (default is 1.)
             * degree (int) : Degree of polynomial in s in CV modeling (default is 2)
-            * forward_or_backward ('f' or 'b') : SDE direction associated to the network (default is 'f')
         """
         super().__init__()
         assert degree >= 0, 'Polynomial degree should be non-negative.'
@@ -224,19 +206,19 @@ class ControlVariateNetwork(torch.nn.Module):
         self.T = t_final
 
         # needed for CV in discrete time
-        self.compute_C_cv_discrete_batched_t_s_forward = torch.vmap(
-            self.compute_C_cv_discrete_scalar_t_s_forward, in_dims=(0, 0, None))
-        self.compute_C_cv_discrete_batched_t_s_backward = torch.vmap(
-            self.compute_C_cv_discrete_scalar_t_s_backward, in_dims=(0, 0, None))
-
+        self.compute_coeff_cv_discrete_batched_t_s_forward = torch.vmap(
+            self.compute_coeff_cv_discrete_scalar_t_s_forward, in_dims=(0, 0, None))
+        self.compute_coeff_cv_discrete_batched_t_s_backward = torch.vmap(
+            self.compute_coeff_cv_discrete_scalar_t_s_backward, in_dims=(0, 0, None))
 
     def alpha(self, t, s, fb):
         """
-        Value of control variate at time (t,s).
+        Value of control variate at time (t,s) in time direction fb.
 
         Args:
             * t (B,1) : time input
-            * s (B,1) : time input (s > t if self.fb=='f' else s <t)
+            * s (B,1) : time input (s > t if fb=='f' else s <t)
+            * fb ('f' or 'b') : time direction
 
         Returns :
             * alpha (B,1) : alpha(t,s)
@@ -257,11 +239,12 @@ class ControlVariateNetwork(torch.nn.Module):
 
     def integral_alpha(self, t, s, fb):
         """
-        Value of int_t^s alpha(t,u) du.
+        Value of res = int_t^s alpha(t,u)du in time direction fb.
 
         Args:
             * t (B,1) : time input
             * s (B,1) : time input (s > t if self.fb=='f' else s <t)
+            * fb ('f' or 'b') : time direction
 
         Returns :
             * res (B,1)
@@ -293,22 +276,23 @@ class ControlVariateNetwork(torch.nn.Module):
 
         return res
 
-    def forward(self, t, s,fb, target_s=None, disc_cost_times=None):
+    def forward(self, t, s, fb, target_s, disc_cost_times=None):
         """
         Args:
             * t (B,1) : time input
-            * s (B,1) : time input -> associated to [x1-xs] terms (B_cv)
-            * target_s: (B,1): time/index input or None -> associated to target terms (C_cv)
+            * s (B,1) : time input -> associated to [x1-xs] or [x0-xs] terms
+            * fb ('f' or 'b') : time direction
+            * target_s: (B,1): time input (continuous time V) or index input (discrete time V) -> associated to target terms
             * disc_cost_times: (K,) or None
 
         Returns:
             * res_1 : (B,1) : alpha(t,t)
-            * res_2 : (B,1) : (partial_s eta(t,s))/(T-s) if self.fb=='f' else (partial_s eta(t,s))/s
-            * if target_s is not None:
+            * res_2 : (B,1) : (partial_s eta(t,s))/(T-s) if fb=='f' else (partial_s eta(t,s))/s
+            * res_3:
                 (continuous time case : disc_cost_times is None)
-                * res_3 : (B,1) -> int^t_s alpha(t,u)/(T-u) du if self.fb=='f' else int^t_s alpha(t,u)/u du
+                * (B,1) -> int^t_s alpha(t,u)/(T-u) du if fb=='f' else int^t_s alpha(t,u)/u du
                 (discrete time case: disc_cost_times is not None)
-                * res_3 : (B,1) -> int^t_s alpha(t,u)/K(u) du,
+                * (B,1) -> int^t_s alpha(t,u)/K(u) du,
                   where K(u) is the number of cost times after t ('f') or before t ('b')
         """
         B = t.shape[0]
@@ -334,8 +318,8 @@ class ControlVariateNetwork(torch.nn.Module):
         else:
             res_2 = 2 * polynomial + (1. + u) * polynomial_ds
 
-        # continuous time case
-        if target_s is not None and disc_cost_times is None:
+        # continuous time case : target_s = s
+        if disc_cost_times is None:
             # compute res_3 'f' : (T-t) * sum_k=1^d+1 time_net_{k-1}(t)u^k/k
             # compute res_3 'b' : t * sum_k=1^d+1 time_net_{k-1}(t)u^k/k
             u_powers_int = torch.pow(u.unsqueeze(1),
@@ -345,19 +329,16 @@ class ControlVariateNetwork(torch.nn.Module):
             coeff_int = (self.T - t) if fb == 'f' else t
             res_3 = coeff_int * torch.sum(coeffs_t * u_powers_int / indexes_int, dim=1)  # (B, 1)
             return res_1, res_2, res_3
-        # discrete time case : s are indexes
-        elif target_s is not None:
-            batched = ( self.compute_C_cv_discrete_batched_t_s_forward if fb == "f"
-                else self.compute_C_cv_discrete_batched_t_s_backward )
+        # discrete time case : target_s are indexes
+        else:
+            batched = (self.compute_coeff_cv_discrete_batched_t_s_forward if fb == "f"
+                       else self.compute_coeff_cv_discrete_batched_t_s_backward)
             res_3 = batched(t, target_s, disc_cost_times)
             return res_1, res_2, res_3
-        # no V to be used with CV
-        else:
-            return res_1, res_2
 
-    def compute_C_cv_discrete_scalar_t_s_forward(self, t, s_index, disc_cost_times):
+    def compute_coeff_cv_discrete_scalar_t_s_forward(self, t, s_index, disc_cost_times):
         """
-        Value of int_t^s_index alpha(t,u)/K(u) du (s_index > t).
+        Value of res=int_t^t(s_index) alpha(t,u)/K(u)du (t(s_index) > t).
         Since K(u) is discontinuous, we need to compute it by part on intervals [s_k, s_k+1].
 
         Args:
@@ -391,7 +372,7 @@ class ControlVariateNetwork(torch.nn.Module):
 
         integral_all = self.integral_alpha(
             t.expand(K, 1),
-            disc_cost_times.unsqueeze(-1), 
+            disc_cost_times.unsqueeze(-1),
             fb='f'
         ).squeeze(-1)  # (K,)
 
@@ -410,9 +391,9 @@ class ControlVariateNetwork(torch.nn.Module):
         out = integral_between + integral_cost
         return out
 
-    def compute_C_cv_discrete_scalar_t_s_backward(self, t, s_index, disc_cost_times):
+    def compute_coeff_cv_discrete_scalar_t_s_backward(self, t, s_index, disc_cost_times):
         """
-        Value of int_t^s_index alpha(t,u)/K(u) du (s_index < t).
+        Value of res=int_t^t(s_index) alpha(t,u)/K(u) du (t(s_index) < t).
         Since K(u) is discontinuous, we need to compute it by part on intervals [s_k, s_k+1].
 
         Args:
@@ -464,75 +445,3 @@ class ControlVariateNetwork(torch.nn.Module):
         # if max_index == -1, we return 0
         out = integral_between + integral_cost
         return out
-
-
-class SplineWeightNetwork(torch.nn.Module):
-    """
-    Time-only weight w(t) in (0, 1), using spline interpolation.
-
-    Supports:
-        - linear_interp1d
-        - cubic_interp1d
-
-    Expected convention:
-        query_t: (S, 1)
-        returns: (S, 1)
-
-    Internal parameterization:
-        - fixed knot locations t_knots: (K,)
-        - learnable knot logits: (K, 1)
-        - w(t) = sigmoid(interp(t))
-    """
-
-    def __init__(
-            self,
-            num_knots: int = 25,
-            t_min: float = 0.0,
-            t_max: float = 1.0,
-            init_w: float = 0.,
-            spline_type: str = "linear",  # "linear" or "cubic"
-    ):
-        super().__init__()
-
-        assert num_knots >= 2
-        assert t_max > t_min
-        assert 0.0 < init_w < 1.0  # 0 : full GSBM, 1 : full TSBM
-        assert spline_type in {"linear", "cubic"}
-
-        self.num_knots = num_knots
-        self.t_min = t_min
-        self.t_max = t_max
-        self.spline_type = spline_type
-
-        # Knot times: shape (K,)
-        t_base = torch.linspace(t_min, t_max, num_knots)
-        self.register_buffer("t_base", t_base)
-
-        # Learnable knot values in logit space: shape (K, 1)
-        init_logit = torch.logit(torch.tensor(init_w))
-        self.logit_base = torch.nn.Parameter(
-            torch.full((num_knots, 1), init_logit)
-        )
-
-    def forward(self, s: torch.Tensor) -> torch.Tensor:
-        """
-        Args:
-            s: query times, shape (S, 1)
-
-        Returns:
-            w(s): shape (S, 1)
-        """
-        K = self.num_knots
-
-        # Broadcast to use built-in functions
-        t = self.t_base[:, None]
-        xt = self.logit_base[:, None, :]
-        mask = torch.ones(K, 1, dtype=torch.bool, device=s.device)
-
-        if self.spline_type == "linear":
-            g = linear_interp1d(t=t, xt=xt, mask=mask, s=s)  # (S, 1, 1)
-        else:
-            g = cubic_interp1d(t=t, xt=xt, mask=mask, s=s)  # (S, 1, 1)
-        g = g.squeeze(1)
-
-        return torch.sigmoid(g)

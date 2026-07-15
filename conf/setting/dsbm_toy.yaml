@@ -1,7 +1,5 @@
 # @package _global_
 
-# Original gaussian experiment from https://github.com/yuyang-shi/dsbm-pytorch
-
 setting_name: dsbm_toy
 cost_name: zero
 dim: 2

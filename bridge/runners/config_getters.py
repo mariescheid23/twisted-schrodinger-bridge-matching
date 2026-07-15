@@ -19,17 +19,15 @@ def worker_init_fn(worker_id):
 
 def get_plotter(runner, args):
     state_cost_tag = getattr(args, COST_NAME)
-    if state_cost_tag in [ZERO, GMM, STUNNEL, VNECK, DRUNKEN_SPIDER]:
+    if state_cost_tag in [ZERO, GMM, STUNNEL, VNECK]:
         return AllTimeStateCostPlotter(runner, args)
     elif state_cost_tag == QUADRATIC:
         if args.quad_cost.compute_ground_truth:
             return GaussianSBPlotter(runner, args)
         else:
             return SparseTimeStateCostPlotter(runner, args)
-    elif state_cost_tag == KL_div or state_cost_tag==TRAJ_NET:
+    elif state_cost_tag == TRAJ_NET:
         return SparseTimeStateCostPlotter(runner, args)
-
-
 
 
 # State cost
@@ -39,9 +37,7 @@ ZERO = 'zero'
 GMM = 'gmm'
 STUNNEL = 'stunnel'
 VNECK = 'vneck'
-DRUNKEN_SPIDER = 'drunken_spider'
 QUADRATIC = 'quadratic'
-KL_div = 'kl_div'
 TRAJ_NET = 'traj_net'
 
 
@@ -65,7 +61,7 @@ def get_state_cost(args):
                                )
         V.max_t_cost = args.max_t_cost
         V.min_t_cost = args.min_t_cost
-    elif state_cost_tag in [GMM, STUNNEL, VNECK, DRUNKEN_SPIDER]:
+    elif state_cost_tag in [GMM, STUNNEL, VNECK]:
         V = CrowdNavStateCost(cost_name=state_cost_tag,
                               obs=args.crowd_navig_cost.obs,
                               ent=args.crowd_navig_cost.ent,
@@ -73,31 +69,6 @@ def get_state_cost(args):
                               num_s_per_t=args.num_s_per_t)
         V.max_t_cost = args.max_t_cost
         V.min_t_cost = args.min_t_cost
-    elif state_cost_tag == KL_div:
-        V = KLStateCost(
-            dim=args.dim,
-            t_final=args.T,
-            kernel_std=args.kl_div.kernel_std,
-            y_times=args.kl_div.y_times,
-            device=args.device,
-            data_path=(
-                hydra.utils.to_absolute_path(args.kl_div.data_path)
-                if args.kl_div.get("data_path", None) is not None
-                else None ),
-            y_cfg=args.kl_div.get("y_cfg", None),
-            attr=args.kl_div.attr,
-            ent=args.kl_div.ent,
-            cgst=args.kl_div.cgst,
-            num_s_per_t=args.num_s_per_t,
-            max_points_per_time=args.kl_div.max_points_per_time,
-            obs_chunk_size=args.kl_div.obs_chunk_size,
-            seed=args.seed,
-            include_constants=args.kl_div.include_constants,
-            obs_keys=args.kl_div.get("obs_keys", None),
-        )
-        V.max_t_cost = args.T
-        V.min_t_cost = 0.
-    
     elif state_cost_tag == TRAJ_NET:
         V = TrajNetPotential(
             dim=args.dim,
@@ -124,7 +95,6 @@ def get_state_cost(args):
         V.max_t_cost = args.max_t_cost
         V.min_t_cost = args.min_t_cost
 
-
     return V
 
 
@@ -134,6 +104,24 @@ def get_state_cost(args):
 MODEL = 'Model'
 BASIC_MLP = 'Basic'
 
+
+def get_score_model(args):
+    model_tag = getattr(args, MODEL)
+
+    if model_tag == BASIC_MLP:
+        net = ScoreNetwork(
+            data_dim=args.dim,
+            hidden_dim=args.model.hidden_dim,
+            num_hidden_layers=args.model.num_hidden_layers,
+            time_embed_dim=args.model.time_embed_dim,
+            activate_final=args.model.activate_final,
+            t_final=args.T,
+            shared_fb_embedding=args.shared_fb_embedding,
+        )
+
+    return net
+
+
 def get_control_variate_model(args):
     return ControlVariateNetwork(num_hidden_layers=args.control_variate.num_hidden_layers,
                                  time_embed_dim=args.control_variate.time_embed_dim,
@@ -142,40 +130,13 @@ def get_control_variate_model(args):
                                  )
 
 
-def get_model(args, fb=None, shared_fb_embedding=None):
-    model_tag = getattr(args, MODEL)
-
-    if model_tag == BASIC_MLP:
-        shared_score = bool(
-            getattr(args, "shared_fb_embedding", False)
-            if shared_fb_embedding is None
-            else shared_fb_embedding
-        )
-        net = ScoreNetwork(
-            data_dim=args.dim,
-            hidden_dim=args.model.hidden_dim,
-            num_hidden_layers=args.model.num_hidden_layers,
-            time_embed_dim=args.model.time_embed_dim,
-            activate_final=args.model.activate_final,
-            t_final=args.T,
-            shared_fb_embedding=shared_score,
-        )
-
-        control_variate_net = get_control_variate_model(args)
-
-    return net, control_variate_net
-
-
 # Optimizer
 # --------------------------------------------------------------------------------
 
-def get_optimizer(net, cv_net, args):
-    sbm_lr = args.sbm_lr
-    cv_lr = args.cv_lr
-    weight_decay = float(getattr(args, "weight_decay", 0.0))
+def get_optimizer(net, cv_net, score_lr, cv_lr):
 
     optimizer_args = [
-        {"params": net.parameters(), "lr": sbm_lr, "weight_decay": weight_decay},
+        {"params": net.parameters(), "lr": score_lr, "weight_decay": 0.},
     ]
     if cv_net is not None:
         optimizer_args.append({"params": cv_net.parameters(), "lr": cv_lr})
@@ -191,6 +152,7 @@ DATASET_GMM = 'gmm'
 
 DATASET_EB_NPZ = 'eb_npz'
 
+
 def _sample_rows(x, n, seed):
     g = torch.Generator()
     g.manual_seed(seed)
@@ -199,6 +161,7 @@ def _sample_rows(x, n, seed):
     else:
         idx = torch.randint(0, x.shape[0], (n,), generator=g)
     return x[idx]
+
 
 def _split_train_test_rows(x, train_n, test_n, seed):
     train_n = int(train_n)
@@ -216,8 +179,9 @@ def _split_train_test_rows(x, train_n, test_n, seed):
         _sample_rows(x, test_n, seed + 1000),
     )
 
+
 def get_train_and_test_datasets(args):
-    #dataset_tag = getattr(args.dataset, DATASET)
+    # dataset_tag = getattr(args.dataset, DATASET)
 
     load_data = args.dataset.load_data
     data_dir = hydra.utils.to_absolute_path(args.paths.data_dir_name)
@@ -305,7 +269,6 @@ def get_train_and_test_datasets(args):
         final_ds = TensorDataset(_sample_rows(xT_train, train_n, args.seed + 1))
         test_init_ds = TensorDataset(_sample_rows(x0_test, test_n, args.seed + 2))
         test_final_ds = TensorDataset(_sample_rows(xT_test, test_n, args.seed + 3))
-
 
     return init_ds, final_ds, test_init_ds, test_final_ds, shape_x
 

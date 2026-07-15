@@ -1,6 +1,8 @@
 import torch
 import math
 
+"""Taken from https://github.com/facebookresearch/generalized-schrodinger-bridge-matching/blob/main/gsbm/nn.py"""
+
 
 def get_timestep_embedding(timesteps, embedding_dim=128, max_period=10000):
     """
@@ -19,15 +21,3 @@ def get_timestep_embedding(timesteps, embedding_dim=128, max_period=10000):
     if embedding_dim % 2:
         embedding = torch.cat([embedding, torch.zeros_like(embedding[:, :1])], dim=-1)
     return embedding
-
-
-if __name__ == "__main__":
-    import torch
-    import matplotlib.pyplot as plt
-
-    test = get_timestep_embedding(torch.linspace(0, 1., 100).reshape(-1, 1))
-    plt.subplot(1, 2, 1)
-    plt.plot(test.T[:test.shape[1] // 2])
-    plt.subplot(1, 2, 2)
-    plt.plot(test.T[test.shape[1] // 2:])
-    plt.show()

@@ -2,10 +2,7 @@
 
 # Following https://github.com/facebookresearch/generalized-schrodinger-bridge-matching
 
-cond_sampler_name: spline
-
 spline:
-  vi_loss: ours # ours (TSBM), gsbm
 
   ## spline parameterization
   N_mean: 15  # number of control points for mean spline (includes the boundaries)

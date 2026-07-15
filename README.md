@@ -1,7 +1,5 @@
 # Twisted Schr&ouml;dinger Bridge Matching
 
-This repository contains the `PyTorch` implementation for the submission Twisted Schr&ouml;dinger Bridge Matching.
-
 ## Mathematical framework
 
 Throughout this work, we consider a time-dependent potential $V:[0,T]\times \mathbb{R}^d \to \mathbb{R}_+$,
@@ -15,53 +13,7 @@ We propose solving two generalized versions of the Schrödinger Bridge problem:
 
 Here, $\mu$ and $\nu$ are prescribed marginal constraints on time interval $[0,T]$. 
 If $V \equiv 0$, we return to the traditional SB problem in both cases. Applications of this SB formulation
-include complex trajectory inference problems over population dynamics.
-
-In continuous time: $V$ can be a navigation state cost translating 
-physical obstacles to avoid (in this case, independent of time), enhanced with an additional mean-field cost (entropy or congestion) involving the marginal $p^u_t$.
-
-In discrete time: $V$ can be a distance cost to snapshot data that we aim to be close to,
-but that are too sparse to form a real dataset (and therefore cannot be used into multi-marginal SB framework). For instance, we may consider the quadratic cost: given a timestep $t_k$,
-with observed data samples $y_m$, we consider the following cost
-<p align="center">
-  <img src="assets/latex/quadratic_cost.png" alt="My image" width="200">
-</p>
-where $\gamma>0$ is a prescribed bandwidth. When taking $\gamma \to 0$, this forces trajectory alignment to the mean $\frac{1}{M}\sum_{m=1}^M y_m$.
-
-## Description of the method
-
-The idea of TSBM is to implement a rigorous IMF scheme to solve these two problems.
-It builds upon the previous method GSBM (the code is [here](https://github.com/facebookresearch/generalized-schrodinger-bridge-matching/)) which only gives surrogates of the true IMF updates.
-We assume access to training samples of the independent coupling between $\mu$ and $\nu$ at initialization, and 
-we iterate over the two following steps for each direction (first, forward; then, backward; then, forward...):
-1. *Reciprocal projection*: we learn a Gaussian stochastic interpolant batched on the pairs via a variational loss. Although we could use a neural network to model the mean (as a deformation of the linear interpolant),
-we rather use the spline parameterization of GSBM, which is more lightweight and already effective : we learn `N_mean` mean control points, associated to `N_mean` uniformly spaced timesteps (then, the mean at time $t$ is a $d$-spline) 
-and `N_std` std control points, associated to `N_std` uniformly spaced timesteps  (then, the std at time $t$ is a $1d$-spline). Once learning is done, we have, for each training pair,
-(i) an approximation of the marginals of the twisted bridge via Gaussian distributions (we can sample from it efficiently), (ii) an approximation of conditional distributions between two timesteps of the twisted bridge via an SDE. 
-- To initialize the mean control points, we follow the strategy from GSBM. If we are at the very first stage (independent coupling), 
-we sample from the linear interpolant (we do not have better approximation of the twisted interpolant). Otherwise, we take samples picked at the control timesteps during the simulation of the previous SDE (i.e., in the previous direction), the one that gave the coupled pair $(x_0,x_1)$.
-- The std control points are systematically initialized as the std of the Brownian bridge taken at the control timesteps.
-
-Globally, this learning step is fast to run, and enables to obtain very good results, as shown below : the different shades of green indicate increasing timesteps.
-On the first two figures on the left, we show the learning of the mean control points for a given pair; the learning of the std control points is on the third figure.
-The last figure shows samples obtained marginally at 10 timesteps for a batch $(x_0,x_1)$.
-![Demo](assets/spline_optimization_batch_1.png)
-
-Two versions of the loss exist: the original one from GSBM, and the one derived in my manuscript, which I prove to be an actual variational loss.
-They differ in the quadratic term : in TSBM, we regress wrt to the drift of the Brownian bridge.
-
-In the current implementation, we apply the Reciprocal projection to all dataset samples, sequentially considering large data batches to run variational optimization.
-By doing so, we equip the training dataset with additional information of the learned mean control points, and the learned std control points.
-
-2. *Markovian projection* (**this is the most important part!**) : we learn the drift of an SDE that is expected to preserve the marginals of the mixture between the couplings and the twisted bridge. 
-To compute the Markovian loss, 
-- we sample pairs $(x_0,x_1)$: for each of these pairs, we sample timesteps $(t,s)$ where $s>t$ in forward direction, and $s<t$ in backward direction ($s$ referring to the time of the considered potential);
-then, we sample marginally at time $t$ from the associated spline-based twisted bridge to get $x_t$ (immediate), and from $s|t$ (less immediate but made efficient).
-- once we have the tuple $(x_0,x_1,x_t,x_s)$, we can evaluate the loss, which amounts to align the approximated velocity drift $v^\theta_t(x_t)$
-with a linear combination of the standard Brownian bridge drift (the one in DSBM) and a term proportional to $\nabla V(x_s)$, that adds the information of the potential.
-- we can include score-based control variates in this loss
-
-Note that for one timestep $t$, we sample `num_s_per_t` values of $s$. 
+are trajectory inference problems for population dynamics.
 
 ## Installation
 
@@ -71,7 +23,6 @@ conda activate bridge_matching
 pip install -e .
 ```
 
-The current code supports `mps` device.
 
 ## Presentation of the code
 
@@ -122,8 +73,7 @@ Here is the result after training (from scratch) for 300 epochs the Markovian lo
 
 ## Reproducing TSBM experiments
 
-The following experiments can be run with TSBM or GSBM. In `cond_sampler/spline.yaml`, 
-set `vi_loss` to `ours` for TSBM, and `gsbm` for GSBM.
+The following experiments can be run with TSBM or GSBM. In the config, set `gsb_method` to `tsbm` or `gsbm`
 
 ### Gaussian SB experiment (discrete time potential)
 

@@ -1,12 +1,10 @@
-"""Copyright (c) Meta Platforms, Inc. and affiliates."""
-
 import copy
 import numpy as np
-import torch
 from tqdm import trange
-import matplotlib.pyplot as plt
 
 from .interp1d import *
+
+"""Inspired from https://github.com/facebookresearch/generalized-schrodinger-bridge-matching/blob/main/gsbm/gaussian_path.py"""
 
 
 class EndPointSpline(torch.nn.Module):
@@ -239,7 +237,7 @@ class EndPointGaussianPath(torch.nn.Module):
 
         --> zs: (B, N, S, dim)
         """
-        assert fb in ['f', 'b','both']
+        assert fb in ['f', 'b', 'fb']
         B, N, D = zt.shape
         assert s.shape[:2] == (B, N) and t.shape == (B, N)
         S = s.shape[2]
@@ -384,7 +382,7 @@ class EndPointGaussianPath(torch.nn.Module):
 
 ################################################################################################
 
-def build_loss_fn(gpath, V, discrete_setting=None, ratio_iter=1.0):
+def build_loss_fn(gpath, V, discrete_setting=None):
     if discrete_setting is None:
         def loss_fn(t, xt, ut):
             B, N, T, D = xt.shape
@@ -393,7 +391,7 @@ def build_loss_fn(gpath, V, discrete_setting=None, ratio_iter=1.0):
             cost_s = V(xt, t, cond_sampler=gpath).view(B, N, T)
             cost_c = 0.5 * (ut ** 2).sum(dim=-1)
             assert cost_s.shape == cost_c.shape == (B, N, T)
-            return (ratio_iter*cost_s + cost_c).mean()
+            return (cost_s + cost_c).mean()
     else:
         def loss_fn(s, xs, ut):
             B, N, T, D = ut.shape
@@ -404,7 +402,7 @@ def build_loss_fn(gpath, V, discrete_setting=None, ratio_iter=1.0):
             cost_s = V(xs, index_s, cond_sampler=gpath).view(B, N, V.K).sum(dim=-1)
             cost_c = 0.5 * (ut ** 2).sum(dim=-1).mean(dim=-1)
             assert cost_s.shape == cost_c.shape == (B, N)
-            return (ratio_iter*cost_s + cost_c).mean()
+            return (cost_s + cost_c).mean()
 
     return loss_fn
 
@@ -433,17 +431,15 @@ def fit(ccfg, gpath, fb, loss_fn, cost_name, discrete_cfg=None, first_it=False, 
     """
     V: xt: (*, T, D), t: (T,), gpath --> (*, T)
     """
-    assert fb in ['f', 'b','both']
+    assert fb in ['f', 'b', 'fb']
 
     results = {"name": cost_name}
     results["init_mean"] = gpath.mean_ctl_pts.cpu()
     results["init_gamma"] = gpath.std_ctl_pts.cpu()
 
-    ### setup
     B, D, N, T, device = gpath.B, gpath.D, ccfg.N, ccfg.T, gpath.device
     optim = build_optim(gpath, ccfg)
 
-    ### optimize spline
     gpath.train()
     num_steps = ccfg.nitr_first_it if first_it else ccfg.nitr
     losses = np.zeros(num_steps)
@@ -452,7 +448,7 @@ def fit(ccfg, gpath, fb, loss_fn, cost_name, discrete_cfg=None, first_it=False, 
         optim.zero_grad()
 
         t = torch.linspace(2 * eps, gpath.t_final - 2 * eps, T, device=device)
-        if fb == "both":
+        if fb == "fb":
             xt_f, ut_f = gpath(t, N, "f")
             xt_b, ut_b = gpath(t, N, "b")
 
@@ -493,16 +489,3 @@ def fit(ccfg, gpath, fb, loss_fn, cost_name, discrete_cfg=None, first_it=False, 
     results["losses"] = losses
 
     return results
-
-
-if __name__ == "__main__":
-    t_final = 2.0
-    B = 24
-    n_control = 15
-    t_control = torch.linspace(0, t_final, n_control).to('mps')
-    init = torch.rand((B, n_control, 1)).to('mps')
-    std_spline = StdSpline(t=t_control, xt=init, sigma=1.0, t_final=t_final, device='mps', create_grid=True)
-    s = torch.rand(20) * t_final
-    t = s + torch.rand(20) * (t_final - s)
-    res = std_spline.compute_integral_inv_square(s, t)
-    print(res.shape)

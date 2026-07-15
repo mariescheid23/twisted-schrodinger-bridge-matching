@@ -220,7 +220,6 @@ class Plotter(object):
 
     def __call__(self, i, n, fb, name_i=None):
         out = {}
-        self.step = self.imf.compute_current_step(i, n)
 
         if self.imf.accelerator.is_main_process:
             out['fb'] = fb

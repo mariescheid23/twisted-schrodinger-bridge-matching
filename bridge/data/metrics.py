@@ -106,7 +106,7 @@ def compute_kl_path_metric_discrete(all_x, all_pred, ts, state_cost):
 @torch.no_grad()
 def compute_gaussian_kl_metric(sample_means, sample_vars, true_means, true_vars, ts):
     """
-    Used only in gaussian_sb setting.
+    Used only in discrete_single setting.
 
     - sample_means: (T, D) -> estimated means
     - sample_vars: (T, D) -> estimated diagonal covariances

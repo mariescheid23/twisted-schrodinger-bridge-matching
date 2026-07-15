@@ -1,0 +1,37 @@
+# @package _global_
+
+setting_name: discrete_single
+cost_name: quadratic
+dim: 2
+
+# data 
+dataset:
+  data_name: gaussian
+  mu_0: [-10, 0]
+  mu_1: [10, 0]
+  var_0: 0.2
+  var_1: 0.5
+  dataset_size: 2048
+  test_dataset_size: 1024
+
+# cost
+quad_cost:
+  attr: 1.                      # attraction cost
+  ground_truth_available: True    # ground truth SB is computed in this case
+  y_times: [0.5]                # only 1 cost time (>0 and <T)
+  cost_std: 0.05
+  y_cfg:                        # config of observed samples
+    setting: gaussian_or_gmm    # y_types can only be gmm or gaussian
+    y_types: [gaussian]
+    y_centers: [ [ 0,10 ] ]     # center of observed samples per cluster
+    y_vars: [ 0.5 ]              # variance of observed samples per cluster
+    y_nbs: [100]                 # number of observed samples per cluster
+    seed: ${seed}
+
+plot:
+  plot_ground_truth_fb: True
+  plot_boundary: True
+  lim_x_up: 15
+  lim_x_down: -15
+  lim_y_up: 15
+  lim_y_down: -5

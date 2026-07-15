@@ -1,0 +1,23 @@
+# @package _global_
+
+# Source: https://github.com/facebookresearch/generalized-schrodinger-bridge-matching/blob/main/configs/experiment/stunnel.yaml
+
+setting_name: stunnel_50d
+cost_name: stunnel
+dim: 50
+
+# data 
+dataset:
+  data_name: gaussian
+  mu_0: [-11., -11., -11., -11., -11., -11., -11., -11., -11., -11.,-11., -11., -11., -11., -11., -11., -11., -11., -11., -11., -11., -11., -11., -11., -11., -11., -11., -11., -11., -11., -11., -11., -11., -11., -11., -11., -11., -11., -11., -11., -11., -11., -11., -11., -11., -11., -11., -11., -11., -1.]
+  mu_1: [11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 11., 1.]
+  var_0: 0.5
+  var_1: 0.5
+  dataset_size: 2048
+  test_dataset_size: 1024
+
+# cost
+crowd_navig_cost:
+  obs: 800.  # obstacle cost
+  ent: 0.     # entropy interaction cost
+  cgst: 0.   # congestion interaction cost

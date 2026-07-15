@@ -1,15 +1,12 @@
 import time
-import os, sys
-import matplotlib.pyplot as plt
 from matplotlib import colormaps as cm
-from matplotlib.patches import Circle, Ellipse, Rectangle
+from matplotlib.patches import Circle, Ellipse
 from PIL import Image
 from ..data.metrics import *
 from ..data.utils import GaussianSB, QuadraticCondDistr
 from ..sde.diffusion_bridge import Twisted_BM
-from ..state_cost import obstacle_cfg_stunnel, obstacle_cfg_gmm, obstacle_cfg_vneck, obstacle_cfg_drunken_spider
+from ..state_cost import obstacle_cfg_stunnel, obstacle_cfg_gmm, obstacle_cfg_vneck
 
-# matplotlib.use('Agg')
 DPI = 200
 CMAP = "Spectral"
 fontsize = 10
@@ -18,85 +15,6 @@ plt.rcParams.update({"font.size": fontsize})
 cpuize = lambda t: t.cpu() if isinstance(t, torch.Tensor) else t
 
 batched_cov = torch.func.vmap(lambda x, y: torch.matmul(x.unsqueeze(0).mT, y.unsqueeze(0)))
-
-
-@torch.no_grad()
-def project_2d(x, projection="first2"):
-    if projection == "first_last":
-        return x[..., [0, -1]]
-    if projection == "first2":
-        return x[..., :2]
-    raise ValueError(f"Unsupported plot projection: {projection}")
-
-
-def plot_conditional_bridge_kl_first(ts, kl_t, save_dir, name="conditional_bridge_kl"):
-    """
-    Simple plot for the KL curve returned by compute_conditional_bridge_kl.
-    """
-    os.makedirs(save_dir, exist_ok=True)
-
-    ts = ts.detach().cpu()
-    kl_t = kl_t.detach().cpu()
-
-    plt.figure(figsize=(4, 3))
-    plt.plot(ts, kl_t)
-    plt.xlabel("t")
-    plt.ylabel("KL(Q_BB || Q^psi")
-    plt.yscale("log")
-    plt.grid(alpha=0.3)
-
-    path = os.path.join(save_dir, name + ".png")
-    plt.tight_layout()
-    plt.savefig(path, dpi=200)
-    plt.close()
-
-    return path
-
-def plot_conditional_bridge_kl(ts, kl_bs, mean_err_bs, var_err_bs, save_dir, name="conditional_bridge_kl"):
-    os.makedirs(save_dir, exist_ok=True)
-
-    fig, axs = plt.subplots(1, 3, figsize=(10, 3))
-
-    plot_mean_std_curve(axs[0], ts, kl_bs, "KL", log=True)
-    axs[0].set_ylabel(r"$KL(Q^{BB} || Q^\psi)$")
-
-    plot_mean_std_curve(axs[1], ts, mean_err_bs, "mean error", log=True)
-    axs[1].set_ylabel("mean error")
-
-    plot_mean_std_curve(axs[2], ts, var_err_bs, "var error", log=True)
-    axs[2].set_ylabel("var error")
-
-    for ax in axs:
-        ax.set_xlabel("t")
-        ax.set_yscale("log")
-        ax.grid(alpha=0.3)
-        ax.legend()
-
-    path = os.path.join(save_dir, name + ".png")
-    plt.tight_layout()
-    plt.savefig(path, dpi=200)
-    plt.close()
-
-    return path
-
-
-def plot_mean_std_curve(ax, ts, values_bs, label, log=False):
-    ts = ts.detach().cpu()
-    values_bs = values_bs.detach().cpu()
-
-    mean = values_bs.mean(dim=0)
-    std = values_bs.std(dim=0)
-
-    lower = mean - std
-    upper = mean + std
-
-    if log:
-        lower = lower.clamp_min(1e-12)
-        upper = upper.clamp_min(1e-12)
-
-    line = ax.plot(ts, mean, label=label)[0]
-    #ax.fill_between(ts, lower, upper, alpha=0.25, color=line.get_color())
-
 
 
 def get_fig_axes(ncol, nrow=1, ax_length_in=2.0, lim_x_up=None, lim_x_down=None, lim_y_up=None, lim_y_down=None):
@@ -129,19 +47,16 @@ def save_fig(save_dir, name, pdf=False):
     plt.close()
     return path
 
-import torch
-
 
 @torch.no_grad()
-def plot_2D_scatter(ax, x, label=None, s=2, c=None, color=None, zorder=0, marker=None, title=None, alpha=1.0, projection="first2", ):
+def plot_2D_scatter(ax, x, label=None, s=2, c=None, color=None, zorder=0, marker=None, title=None, alpha=1.0):
     """
     x: (B, D)
 
     Only plot the first two coordinates.
     """
-    x = project_2d(x, projection=projection)
-    
-    x=cpuize(x)
+
+    x = cpuize(x[:, :2])
     ax.scatter(x[:, 0], x[:, 1], s=s, c=c, color=color, marker=marker, zorder=zorder, alpha=alpha, label=label)
     if title:
         ax.set_title(title)
@@ -161,45 +76,21 @@ def make_gif(plot_paths, output_directory='./gif', gif_name='gif'):
 
 
 class Plotter(object):
+    """General class for plotting."""
 
     def __init__(self, imf, args, im_dir='./im', gif_dir='./gif'):
         self.imf = imf
         self.args = args
-        self.negative_cost = False
+        self.cost_name = self.args.cost_name
+        self.negative_cost = False  # if using the entropy cost
 
-        self.make_gif = self.args.make_gif
-        self.plot_boundary = self.args.plot_boundary
-
-        self.plot_npar = self.imf.plot_npar
+        # general SB params
         self.sde_ts = self.imf.test_sde_ts
         self.N = self.imf.test_N
         self.T = self.args.T
         self.sigma = self.args.sigma
-        self.plot_trajectories = self.args.plot.get("plot_trajectories", True)
 
-        if self.imf.accelerator.is_main_process:
-            os.makedirs(im_dir, exist_ok=True)
-            os.makedirs(gif_dir, exist_ok=True)
-
-        self.im_dir = im_dir
-        self.gif_dir = gif_dir
-        if 'lim' in self.args.plot:
-            self.lim_x_up = self.args.plot.lim
-            self.lim_x_down = -self.args.plot.lim
-            self.lim_y_up = self.args.plot.lim
-            self.lim_y_down = -self.args.plot.lim
-        else:
-            self.lim_x_up = self.args.plot.lim_x_up
-            self.lim_x_down = self.args.plot.lim_x_down
-            self.lim_y_up = self.args.plot.lim_y_up
-            self.lim_y_down = self.args.plot.lim_y_down
-
-        self.metrics_dict = {}
-        self.dir_to_target = {'f': 'final', 'b': 'init'}
-        self.dir_to_start = {'f': 'init', 'b': 'final'}
-
-        self.build_target_data_dict()
-
+        # log params
         self.log_num_times = self.args.log_num_times
         self.log_num_times = min(self.log_num_times, self.N + 1)
         assert self.log_num_times > 1
@@ -207,16 +98,46 @@ class Plotter(object):
         self.id_to_log = torch.linspace(0, self.N, self.log_num_times).long()
         # ids to save from the Langevin sampler
 
-        self.plot_num_times = self.args.plot_num_times
-        self.plot_num_times = min(self.plot_num_times, self.log_num_times)
-        assert self.args.plot_num_times > 1
-        # we keep at least init and final iterates
-        self.id_to_plot = np.linspace(0, self.log_num_times - 1, self.plot_num_times).astype(int)
-        # ids to save from the log trajectory
+        # plot params
+        self.make_gif = self.args.make_gif
+        self.plot_npar = self.imf.plot_npar
+        self.plot_cfg = getattr(self.args, "plot", None)
+        if self.plot_cfg is not None:
+            assert self.args.dim == 2, 'Plot is not available with the chosen data dimension.'
 
+            self.plot_ground_truth_fb = bool(self.plot_cfg.get("plot_ground_truth_fb", False))
+            self.plot_boundary = self.plot_cfg.plot_boundary
+
+            if self.imf.accelerator.is_main_process:
+                os.makedirs(im_dir, exist_ok=True)
+                os.makedirs(gif_dir, exist_ok=True)
+
+            self.im_dir = im_dir
+            self.gif_dir = gif_dir
+            if 'lim' in self.plot_cfg:
+                self.lim_x_up = self.plot_cfg.lim
+                self.lim_x_down = -self.plot_cfg.lim
+                self.lim_y_up = self.plot_cfg.lim
+                self.lim_y_down = -self.plot_cfg.lim
+            else:
+                self.lim_x_up = self.plot_cfg.lim_x_up
+                self.lim_x_down = self.plot_cfg.lim_x_down
+                self.lim_y_up = self.plot_cfg.lim_y_up
+                self.lim_y_down = self.plot_cfg.lim_y_down
+
+            self.plot_num_times = self.args.plot_num_times
+            self.plot_num_times = min(self.plot_num_times, self.log_num_times)
+            assert self.args.plot_num_times > 1
+            # we keep at least init and final iterates
+            self.id_to_plot = np.linspace(0, self.log_num_times - 1, self.plot_num_times).astype(int)
+            # ids to save from the log trajectory
+
+        self.metrics_dict = {}
+        self.dir_to_target = {'f': 'final', 'b': 'init'}
+        self.dir_to_start = {'f': 'init', 'b': 'final'}
+
+        self.build_target_data_dict()
         self.path_metric_keys = None
-
-        self.plot_projection = self.args.plot.get( "projection",  "first2" if self.args.dim > 2 else "first2", )
 
     def __call__(self, i, n, fb, name_i=None):
         out = {}
@@ -237,8 +158,8 @@ class Plotter(object):
         boundary_metrics = self.compute_boundary_metrics(x_tot[-1], x_target, fb)
         out.update(boundary_metrics)
 
-        # Save trajectory plot
-        if self.imf.accelerator.is_main_process and self.plot_trajectories:
+        # Save trajectory plot if needed
+        if self.imf.accelerator.is_main_process and self.plot_cfg is not None:
             plot_i = i if name_i is None else name_i
             self.plot_sequence_joint(x_tot[:, :self.plot_npar], ts, x_target[:1024], plot_i, n, fb)
 
@@ -258,7 +179,7 @@ class Plotter(object):
             self.target_data[dir] = all_batch_x
 
     def generate_sequence_joint(self, dl, fb, init_path_metrics):
-
+        """Simulates from the SDE in direction fb starting from dataloader dl."""
         all_batch_x = []
         all_x_tot = []
         times = []
@@ -354,10 +275,10 @@ class Plotter(object):
                                lim_y_up=self.lim_y_up, lim_y_down=self.lim_y_down)
         self.plot_state_cost(ax)
         for j in range(self.plot_num_times):
-            plot_2D_scatter(ax, x_plot[j], color=colors_plot[j],projection=self.plot_projection)
+            plot_2D_scatter(ax, x_plot[j], color=colors_plot[j])
         if self.plot_boundary:
             target_label = r'$\pi_T$' if fb == 'f' else r'$\pi_0$'
-            plot_2D_scatter(ax, x_target, marker="x", color='black', label=target_label, projection=self.plot_projection)
+            plot_2D_scatter(ax, x_target, marker="x", color='black', label=target_label)
         ax.set_title('Full trajectory: direction ' + fb)
         save_fig(im_dir, 'full_traj')
 
@@ -369,16 +290,15 @@ class Plotter(object):
                                        lim_x_down=self.lim_x_down, lim_y_up=self.lim_y_up, lim_y_down=self.lim_y_down)
                 self.plot_state_cost(ax)
                 plot_2D_scatter(ax, x_plot[j], color=colors_plot[j],
-                                title=f"Step {j + 1}/{self.plot_num_times}, t={t_plot[j]:.2f}", projection=self.plot_projection)
+                                title=f"Step {j + 1}/{self.plot_num_times}, t={t_plot[j]:.2f}")
                 if self.plot_boundary:
                     target_label = r'$\pi_T$' if fb == 'f' else r'$\pi_0$'
-                    plot_2D_scatter(ax, x_target, marker="x", color='black', label=target_label, projection=self.plot_projection)
+                    plot_2D_scatter(ax, x_target, marker="x", color='black', label=target_label)
                 path = save_fig(im_dir, f"step_{j}")
                 plot_paths.append(path)
 
             make_gif(plot_paths, output_directory=gif_dir, gif_name=name)
 
-    
     @torch.no_grad()
     def plot_gpath_2d(self, vi_results, n, fb, index_batch, cmap='Greens'):
         """
@@ -404,16 +324,17 @@ class Plotter(object):
 
         B, T, D = vi_results["init_mean"].shape
 
-        ## Plot mean & std (only the first pair)
+        # Plot mean & std (only the first pair)
         colors = get_colors(T, start=0.2, end=0.8, cmap=cmap)
-        plot_2D_scatter(axs[0], vi_results["init_mean"][0], c=colors, title="Mean: init", projection=self.plot_projection)
-        plot_2D_scatter(axs[1], vi_results["final_mean"][0], c=colors, title="Mean: optimized", projection=self.plot_projection)
+        plot_2D_scatter(axs[0], vi_results["init_mean"][0], c=colors, title="Mean: init")
+        plot_2D_scatter(axs[1], vi_results["final_mean"][0], c=colors, title="Mean: optimized")
+
         axs[2].plot(vi_results["gpath"].gamma.t, vi_results["init_gamma"][0], "-x")
         axs[2].plot(vi_results["gpath"].gamma.t, vi_results["final_gamma"][0], "-x")
         axs[2].set_xlabel('Control times')
         axs[2].set_title(r"Std: init vs optimized")
 
-        ## Plot loss
+        # Plot loss
         losses = vi_results["losses"]
         axs[3].plot(losses)
         axs[3].set_xlabel('Nb of iterations')
@@ -421,31 +342,22 @@ class Plotter(object):
             axs[3].set_yscale('log')
         axs[3].set_title(f"Spline Loss")
 
-        ## Plot marginal xt
+        # Plot marginal xt
         mB, S, N = 512, 10, 64
         all_colors = [get_colors(S, start=0.2, end=0.8, cmap="Greens"), get_colors(S, start=0.2, end=0.8, cmap="Blues"),
                       get_colors(S, start=0.2, end=0.8, cmap="Reds"), get_colors(S, start=0.2, end=0.8, cmap="Greys")]
-        # colors = get_colors(S, start=0.2, end=0.8, cmap="Greens")
 
         with torch.no_grad():
             xt = vi_results["gpath"].sample_xt(torch.linspace(0, self.T, S), N=N)  # (B, N, S, D)
             xt = xt.permute(2, 0, 1, 3).reshape(S, B * N, D)
-        # for i, x in enumerate(xt):
-        #   rand_idx = torch.randperm(B * N)[:5]
-        #    plot_2D_scatter(axs[4], x[rand_idx], color=colors[i], s=1, projection=self.plot_projection)
+
         rand_idx = torch.randperm(B * N)[:4]
         for i in range(4):
             for s in range(S):
-                plot_2D_scatter(axs[4], xt[s,rand_idx[i]].unsqueeze(0), color=all_colors[i][s], s=1, projection=self.plot_projection)
+                plot_2D_scatter(axs[4], xt[s, rand_idx[i]].unsqueeze(0), color=all_colors[i][s], s=1)
         axs[4].set_title(r"Optimized $X_t$")
 
         save_fig(im_dir, f'spline_optimization_batch_{index_batch + 1}')
-
-        # Only meaningful when V=0. For quadratic, attr=ent=cgst=0 also means zero potential.
-        is_zero_potential = self.args.cost_name == "zero"
-        if self.args.cost_name == "quadratic":
-            qc = self.args.quad_cost
-            is_zero_potential = is_zero_potential or (float(qc.attr) == 0.0 and float(qc.ent) == 0.0 and float(qc.cgst) == 0.0)
 
 
 class AllTimeStateCostPlotter(Plotter):
@@ -453,17 +365,17 @@ class AllTimeStateCostPlotter(Plotter):
         super().__init__(imf, args, im_dir, gif_dir)
         self.V = self.imf.V
         self.path_metric_keys = ['control_cost', 'state_cost', 'total_cost']
-        self.cost_name = self.args.cost_name
+
         if 'crowd_navig_cost' in args:
             if args.crowd_navig_cost.ent > 0.: self.negative_cost = True
 
     def plot_state_cost(self, ax, give_label=True, zorder=0):
         if self.cost_name == "gmm":
-            centers = obstacle_cfg_gmm(self.args.dim)
+            centers = obstacle_cfg_gmm(dim=2)
             radius = 1.5
 
             for c in centers:
-                circle = Circle(xy=np.array(c[:2]), radius=radius, zorder=zorder)
+                circle = Circle(xy=np.array(c), radius=radius, zorder=zorder)
 
                 ax.add_artist(circle)
                 circle.set_clip_box(ax.bbox)
@@ -480,13 +392,9 @@ class AllTimeStateCostPlotter(Plotter):
             ax.fill_between(x, -y1, -y2, color="darkgray", edgecolor=None, zorder=zorder)
 
         elif self.cost_name == "stunnel":
-            a, b, cc, centers = obstacle_cfg_stunnel(self.args.dim)
+            a, b, cc, centers = obstacle_cfg_stunnel(dim=2)
 
-            centers_tensor = torch.as_tensor(centers, dtype=torch.float32)
-
-            centers_2d = centers_tensor[:, :2].cpu().numpy()
-
-            for c in centers_2d:
+            for c in centers:
                 elp = Ellipse(
                     xy=np.array(c),
                     width=2 * np.sqrt(cc / a),
@@ -498,32 +406,6 @@ class AllTimeStateCostPlotter(Plotter):
                 elp.set_clip_box(ax.bbox)
                 elp.set_facecolor("darkgray")
                 elp.set_edgecolor(None)
-
-
-        elif self.cost_name == "drunken_spider":
-            xys, widths, heights = obstacle_cfg_drunken_spider()
-
-            for xy, width, height in zip(xys, widths, heights):
-                rec = Rectangle(xy=xy, width=width, height=height, zorder=0)
-                ax.add_artist(rec)
-                rec.set_clip_box(ax.bbox)
-                rec.set_facecolor("darkgray")
-                rec.set_edgecolor(None)
-
-        elif self.cost_name == "traj_net":
-            colors = get_colors(self.V.K, start=0.2, end=0.8, cmap="cool")
-            for i, (t, y) in enumerate(zip(self.V.y_times, self.V.y_list)):
-                label = f"TrajNet obs: t={t.item():.2f}" if give_label else None
-                plot_2D_scatter(
-                    ax,
-                    y,
-                    color=colors[i],
-                    marker="*",
-                    label=label,
-                    s=25,
-                    alpha=0.5,
-                    projection=self.plot_projection)
-
 
     def compute_path_metrics(self, all_x, all_pred, ts):
         """
@@ -541,21 +423,19 @@ class SparseTimeStateCostPlotter(Plotter):
         self.V = self.imf.V
 
     def plot_state_cost(self, ax, give_label=True):
-        # Some discrete-cost settings store only the actual observation/cost times
-        # in V.y_times, while older plotting code assumed that endpoints were also
-        # present and therefore used V.y_times[1:-1]. Handle both conventions.
-        if self.V.K <= 2:
-            times_to_plot = self.V.y_times
-            clouds_to_plot = self.V.y_list
-        else:
+        if self.cost_name == "single_cell":
+            # boundary times are included in y_times
             times_to_plot = self.V.y_times[1:-1]
             clouds_to_plot = self.V.y_list[1:-1]
+        else:
+            times_to_plot = self.V.y_times
+            clouds_to_plot = self.V.y_list
 
         colors = get_colors(len(times_to_plot), start=0.2, end=0.8, cmap='cool')
         for i, (t, y) in enumerate(zip(times_to_plot, clouds_to_plot)):
             label = f't={t.item():.2f}' if give_label else None
-            plot_2D_scatter(ax, y, color=colors[i], marker='*', label=label, s=25, alpha=0.5, projection=self.plot_projection, )
-    
+            plot_2D_scatter(ax, y, color=colors[i], marker='*', label=label, s=25, alpha=0.5)
+
     def compute_path_metrics(self, all_x, all_pred, ts):
         """
         all_x: (B,T,D)
@@ -570,7 +450,7 @@ class GaussianSBPlotter(SparseTimeStateCostPlotter):
         super().__init__(imf, args, im_dir, gif_dir)
         self.path_metric_keys = ['gaussian_kl_mean', 'error_cov', 'control_cost', 'state_cost', 'total_cost']
 
-        assert self.V.K == 1, 'The Gaussian SB setting is only valid with one set of prior samples.'
+        assert self.V.K == 1, 'The Gaussian SB setting is only valid with one set of observed samples.'
         self.t_sample = self.V.y_times[0].item()
         self.y = self.V.y_list[0]
         self.cost_std = self.V.cost_std
@@ -581,7 +461,7 @@ class GaussianSBPlotter(SparseTimeStateCostPlotter):
         self.langevin = Twisted_BM(self.T, self.sigma, (self.args.dim,), self.args.loss_param, self.args.device)
 
         # plotting the ground truth
-        if self.plot_trajectories:
+        if self.plot_ground_truth_fb:
             print('Plotting ground truth...')
             self.plot_ground_truth('f')
             self.plot_ground_truth('b')

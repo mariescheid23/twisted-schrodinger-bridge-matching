@@ -1,7 +1,7 @@
 import torch
 import torch.nn.functional as F
 
-"""Taken from https://github.com/facebookresearch/generalized-schrodinger-bridge-matching/blob/main/gsbm/interp1d.py"""
+# Taken from https://github.com/facebookresearch/generalized-schrodinger-bridge-matching/blob/main/gsbm/interp1d.py
 
 
 def linear_interp1d(t, xt, mask, s):

@@ -5,11 +5,15 @@ defaults:
   # - launcher: slurm_gpu
   - job
   - model: basic
-  - setting: gaussian_generalized # dsbm_toy // stunnel, vneck, gmm  // gaussian_generalized, gaussian_sb
+  - setting: stunnel
+    # - dsbm_gmm_2d
+    # - stunnel_[...]d, vneck_[...]d, gmm_[...]d
+    # - discrete_multi_2d, discrete_single_2d
+    # - single_cell_[...]d
   - cond_sampler: spline
   # - override hydra/launcher: submitit_slurm
 
-name: ${setting_name}
+name: "${setting_name}_${gsb_method}"
 run: 0
 seed: 1
 use_default_wandb_name: False

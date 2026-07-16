@@ -1,10 +1,9 @@
-import torch
 import hydra
 from omegaconf import OmegaConf
-import numpy as np
+from pathlib import Path
 from ..models import *
 from ..data.utils import Gaussian, GaussianMixture
-from ..state_cost import ZeroStateCost, CrowdNavStateCost, QuadraticStateCost, KLStateCost, TrajNetPotential
+from ..state_cost import ZeroStateCost, CrowdNavStateCost, QuadraticStateCost, SingleCellCost
 from .plotters import *
 from torch.utils.data import TensorDataset
 import os
@@ -54,26 +53,24 @@ def get_state_cost(args):
         V.max_t_cost = args.max_t_cost
         V.min_t_cost = args.min_t_cost
     elif state_cost_tag == SINGLE_CELL:
-        V = TrajNetPotential(
+        data_path = Path(hydra.utils.to_absolute_path(args.single_cell.data_path))
+        if not data_path.is_file():
+            raise FileNotFoundError(f"Single cell data file does not exist: {data_path}")
+
+        V = SingleCellCost(
             dim=args.dim,
             t_final=args.T,
             h=args.single_cell.h,
             beta=args.single_cell.beta,
             weight=args.single_cell.weight,
             device=args.device,
-            data_path=(
-                hydra.utils.to_absolute_path(args.single_cell.data_path)
-                if args.single_cell.get("data_path", None) is not None
-                else None
-            ),
-            obs_list=None,
-            y_cfg=args.single_cell.get("y_cfg", None),
+            data_path=hydra.utils.to_absolute_path(args.single_cell.data_path),
             y_times=args.single_cell.y_times,
-            ratio_obs=args.single_cell.get("ratio_obs", None),
-            neighbor_order=args.single_cell.get("neighbor_order", 5),
-            obs_keys=args.single_cell.get("obs_keys", None),
-            include_endpoints=args.single_cell.get("include_endpoints", False),
-            obs_chunk_size=args.single_cell.get("obs_chunk_size", 1024),
+            ratio_obs=args.single_cell.ratio_obs,
+            neighbor_order=args.single_cell.neighbor_order,
+            obs_keys=args.single_cell.obs_keys,
+            include_endpoints=args.single_cell.include_endpoints,
+            obs_chunk_size=args.single_cell.obs_chunk_size,
             seed=args.seed,
         )
         V.max_t_cost = args.max_t_cost
@@ -116,7 +113,7 @@ def get_score_model(args):
             time_embed_dim=args.model.time_embed_dim,
             activate_final=args.model.activate_final,
             t_final=args.T,
-            share_fb_embedding=args.share_fb_embedding,
+            share_fb_embedding=bool(args.share_fb_embedding),
         )
 
     return net

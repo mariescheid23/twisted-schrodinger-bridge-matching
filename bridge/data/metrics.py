@@ -38,7 +38,7 @@ def compute_distance_boundary_metrics(x_sample, x_target, target):
     sinkhorn = SamplesLoss("sinkhorn", **SINKHORN_CFG)
     metrics["Sinkhorn_" + target] = sinkhorn(x_sample, x_target).item()
 
-    if x_sample.shape[0]==x_target.shape[0]:
+    if x_sample.shape[0] == x_target.shape[0]:
         mmd = MMD_loss()
         metrics["MMD_" + target] = mmd(x_sample, x_target).item()
     return metrics
@@ -124,7 +124,6 @@ def compute_gaussian_kl_metric(sample_means, sample_vars, true_means, true_vars,
     res += 0.5 * ((true_means - sample_means) ** 2 / sample_vars).sum(dim=-1)
     res -= 0.5 * D
 
-
     metrics = dict()
     metrics["gaussian_kl_mean"] = res.mean().item()
 
@@ -179,50 +178,3 @@ class MMD_loss(nn.Module):
         YX = kernels[batch_size:, :batch_size]
         loss = torch.mean(XX + YY - XY - YX)
         return loss
-
-
-import os
-import matplotlib.pyplot as plt
-
-
-@torch.no_grad()
-def compute_conditional_bridge_kl(x0, x1, gpath, ts, sigma=None, T=None, eps=1e-8):
-    """
-    Forward KL: KL(Q_BB(. | x0, x1) || Q_psi(. | x0, x1))
-    """
-    device = x0.device
-    B, D = x0.shape
-    S = ts.shape[0]
-
-    if sigma is None:
-        sigma = gpath.sigma
-    if T is None:
-        T = gpath.t_final
-
-    # learned path marginals using gpath
-    mean_est = gpath.mean(ts)              # mean batches des stochastic interp (B, S, D)
-    std_est = gpath.gamma(ts)              # idem var (B, S, 1)
-
-    # true Brownian bridge conditionals
-    alpha = (ts / T).view(1, S, 1)
-    mean_bb = (1.0 - alpha) * x0[:, None, :] + alpha * x1[:, None, :]
-    std_bb = sigma * torch.sqrt(ts * (T - ts) / T)
-    std_bb = std_bb.view(1, S, 1).expand(B, S, 1)
-
-    var_est = std_est.square()
-    var_bb = std_bb.square()
-
-    mean_err = (mean_est - mean_bb).square().sum(dim=-1)  # (B, S)
-
-    # KL(N_bb || N_psi), with scalar variance at each time.
-    var_est=var_est.squeeze(-1)
-    var_bb=var_bb.squeeze(-1)
-    kl_bs = 0.5 * ( D * torch.log(var_est / var_bb)+ D * var_bb / var_est+ mean_err / var_est- D)
-
-    kl_t = kl_bs.mean(dim=0)
-
-    mean_err_bs = (mean_est - mean_bb).square().mean(dim=-1)       # (B, S)
-    var_err_bs = (var_est - var_bb).square().squeeze(-1)           # (B, S)
-
-
-    return kl_t, kl_bs, mean_err_bs, var_err_bs

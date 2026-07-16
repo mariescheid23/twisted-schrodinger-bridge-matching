@@ -6,24 +6,23 @@ dim: 2
 
 dataset:
   data_name: eb_npz
-  npz_path: ...
-  boundary_keys: [0, 4]   # replace 4 by your last day key
+  npz_path: single_cell_data/dim2/eb_days.npz
+  boundary_keys: [0, 4]
   dataset_size: 2048
   test_dataset_size: 2048
 
 single_cell:
   data_path: ${dataset.npz_path}
-  obs_keys: [0, 1, 2, 3, 4]     # middle days + boundary days
-  y_times: [0., 0.5, 1.0, 1.5, 2.] # here, T=2
-  ratio_obs: 0.25 # only applicable on middle days
-  neighbor_order: 5
-  h: 0.1
-  beta: 100.0
-  weight: 10
+  obs_keys: [0, 1, 2, 3, 4]              # middle days (1,2,3) + boundary days (0,4)
+  y_times: [0., 0.5, 1.0, 1.5, 2.]       # corresponding observations times on [0,T] (T=2)
+  include_endpoints: True                # does the data include boundaries ?
+  ratio_obs: 0.25                        # ratio of available data on middle days
+  neighbor_order: 5                      # state cost param -> number of neighbors used for attraction
+  h: 0.1                                 # state cost param -> typic between-particle distance
+  beta: 100.                             # state cost param (20.,100.) -> temperature parameter
+  weight: 10                             # state cost param -> state cost factor
+  obs_chunk_size: 8192                   # state cost param -> chunk size for efficient state cost computation
 
-  include_endpoints: True
-
-  obs_chunk_size: 8192
 
 plot:
   plot_boundary: True
@@ -32,3 +31,34 @@ plot:
   lim_y_up: 3
   lim_y_down: -3
 
+# Checkpoints
+resume_from_checkpoint: True          # if True, provide at least the score ckpt : CV and optimizer ckpts are not necessary
+resume_at_sgd_step: 1                 # SGD iteration where to resume (apply to both unidirectional and bidirectional settings)
+
+## Checkpoints : unidirectional setting
+resume_at_dir: f                                                        # training direction where to resume : b or f
+resume_at_outer_iter: 5                                                 # IMF outer iteration where to resume (>=1 & <=outer_iters)
+score_checkpoint: checkpoints/single_cell_all_d/tsbm_single_cell_2d.ckpt      # score network ckpt path
+#score_checkpoint: checkpoints/single_cell_all_d/gsbm_single_cell_2d.ckpt     # score network ckpt path
+cv_checkpoint: null                                                     # control variate network ckpt path
+optimizer_checkpoint: null                                              # optimizer ckpt path
+
+## Checkpoints : bidirectional setting
+resume_at_stage: finetuning                                                     # bidirectional stage where to resume : pretraining or finetuning
+score_checkpoint_pretraining: null                                              # score network ckpt path : pretraining
+score_checkpoint_finetuning: checkpoints/single_cell_all_d/tsbm_single_cell_2d.ckpt   # score network ckpt path : finetuning
+#score_checkpoint_finetuning: checkpoints/single_cell_all_d/gsbm_single_cell_2d.ckpt  # score network ckpt path : finetuning
+cv_checkpoint_pretraining: null                                                 # control variate network ckpt path : pretraining
+cv_checkpoint_finetuning: null                                                  # control variate network ckpt path : finetuning
+optimizer_checkpoint_pretraining: null                                          # optimizer ckpt path : pretraining
+optimizer_checkpoint_finetuning: null                                           # optimizer ckpt path : finetuning
+
+# TSBM specific tricks
+use_state_cost_annealing: False          # if True, the TSBM state cost term is annealed at the first outer iteration (unidir) or at the pretraining stage (bidir)
+factor_state_cost: 1.0                   # rescaling factor for the TSBM state cost term : this is active even without annealing
+
+# Spline fitting
+spline_batch_size: 512                # training batch size (take it as large as possible)
+
+# General SB params
+sigma: 0.1                 # SB regularization parameter

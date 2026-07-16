@@ -1,22 +1,21 @@
 """Evaluate released score checkpoints without running training.
 
-Checkpoint names follow {gsb_method}_{setting}.ckpt. An optional
-_pretraining or _finetuning suffix records the stage of a
-bidirectional run without changing the evaluation interface.
+Checkpoint names follow {gsb_method}_{setting}.ckpt.
+The same evaluation interface is used for unidirectional and bidirectional score checkpoints.
 
 Examples
 --------
 List released checkpoints::
 
-    python reproduce_exp/evaluate.py --list
+    python evaluate.py --list
 
 Run a quick smoke test::
 
-    python reproduce_exp/evaluate.py --name tsbm_stunnel_2d --num-runs 1
+    python evaluate.py --name tsbm_stunnel_2d --num-runs 1
 
 Run the paper-size evaluation (eight metric runs, plots for run 0 only)::
 
-    python reproduce_exp/evaluate.py --name tsbm_stunnel_2d --full --make-gif
+    python evaluate.py --name tsbm_stunnel_2d --full --make-gif
 """
 
 from __future__ import annotations
@@ -32,17 +31,16 @@ from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf, open_dict
 
 
-REPO_DIR = Path(__file__).resolve().parents[1]
+REPO_DIR = Path(__file__).resolve().parent
 CONF_DIR = REPO_DIR / "conf"
-REPRODUCE_DIR = REPO_DIR / "reproduce_exp"
-CHECKPOINTS_DIR = REPRODUCE_DIR / "checkpoints"
+CHECKPOINTS_DIR = REPO_DIR / "checkpoints"
 
 if str(REPO_DIR) not in sys.path:
     sys.path.insert(0, str(REPO_DIR))
 
 from bridge.models.utils import get_state_dict
 from bridge.runners.config_getters import get_train_and_test_datasets
-from bridge.trainer_tsbm import TSBM_Spline
+from bridge.trainer_tsbm import DSBM, TSBM_Spline
 
 
 def checkpoint_names() -> tuple[str, ...]:
@@ -60,28 +58,6 @@ def checkpoint_path(name: str) -> Path:
     return matches[0]
 
 
-def checkpoint_config(name: str) -> tuple[str, str, str | None]:
-    """Infer the Hydra method, setting and optional training stage from a name."""
-    gsb_method, setting = name.split("_", maxsplit=1)
-    stage = None
-    for suffix in ("pretraining", "finetuning"):
-        if setting.endswith(f"_{suffix}"):
-            setting = setting.removesuffix(f"_{suffix}")
-            stage = suffix
-            break
-
-    if gsb_method not in {"tsbm", "gsbm"}:
-        raise ValueError(f"Unknown GSB method in checkpoint name: {name}")
-
-    setting_path = CONF_DIR / "setting" / f"{setting}.yaml"
-    if not setting_path.exists():
-        raise FileNotFoundError(
-            f"No Hydra setting found for {name}: expected {setting_path}"
-        )
-
-    return gsb_method, setting, stage
-
-
 def make_config(
     name: str,
     args: argparse.Namespace,
@@ -89,12 +65,21 @@ def make_config(
     make_plots: bool,
 ):
     """Compose the experiment config and apply evaluation-only parameters."""
-    gsb_method, setting, _ = checkpoint_config(name)
-    overrides = [
-        f"setting={setting}",
-        f"gsb_method={gsb_method}",
-        "LOGGER=NONE",
-    ]
+    # DSBM has a dedicated setting with the same name as its checkpoint.
+    setting_path = CONF_DIR / "setting" / f"{name}.yaml"
+
+    if setting_path.exists():
+        overrides = [
+            f"setting={name}",
+            "LOGGER=NONE",
+        ]
+    else:
+        gsb_method, setting = name.split("_", maxsplit=1)
+        overrides = [
+            f"setting={setting}",
+            f"gsb_method={gsb_method}",
+            "LOGGER=NONE",
+        ]
 
     with initialize_config_dir(version_base=None, config_dir=str(CONF_DIR)):
         cfg = compose(config_name="config", overrides=overrides)
@@ -102,17 +87,13 @@ def make_config(
     with open_dict(cfg):
         # Values for the evaluation process.
         cfg.seed = seed
-        cfg.device = args.device
-        cfg.num_workers = 0
-        cfg.pin_memory = False
-        cfg.resume_from_checkpoint = False
-        cfg.use_control_variate = False
-        cfg.checkpoint_dir = str(args.output_dir / "_unused_checkpoints")
+        cfg.resume_from_checkpoint = True
         cfg.make_gif = make_plots and args.make_gif
 
-        # The plotter uses a missing/None plot config as "metrics only" mode.
-        if not make_plots:
-            cfg.plot = None
+        # GaussianSBPlotter expects this attribute during construction, even for
+        # metrics-only runs. Actual plotting is disabled after building the trainer.
+        if not make_plots and cfg.get("plot") is not None:
+            cfg.plot.plot_ground_truth_fb = False
 
         # Quick mode changes only evaluation sizes. --full uses the config as-is.
         if not args.full:
@@ -122,21 +103,6 @@ def make_config(
             cfg.log_num_times = 80
             cfg.plot_npar = 128
             cfg.plot_num_times = 10
-
-        # Released single-cell data are external to the score checkpoint.
-        if cfg.cost_name == "single_cell":
-            data_path = (
-                Path(args.single_cell_data_root)
-                / f"dim{int(cfg.dim)}"
-                / "eb_days.npz"
-            )
-            if not data_path.exists():
-                raise FileNotFoundError(
-                    f"Single-cell data not found: {data_path}\n"
-                    "Pass --single-cell-data-root /path/to/clean_data"
-                )
-            cfg.dataset.npz_path = str(data_path)
-            cfg.single_cell.data_path = str(data_path)
 
     OmegaConf.resolve(cfg)
     return cfg
@@ -158,7 +124,9 @@ def build_trainer(cfg) -> TSBM_Spline:
 
     datasets = get_train_and_test_datasets(cfg)
     init_ds, final_ds, test_init_ds, test_final_ds, shape_x = datasets
-    return TSBM_Spline(
+    trainer_class = DSBM if cfg.cost_name == "zero" else TSBM_Spline
+
+    return trainer_class(
         init_ds,
         final_ds,
         test_init_ds,
@@ -168,8 +136,7 @@ def build_trainer(cfg) -> TSBM_Spline:
         accelerator=accelerator,
     )
 
-
-def load_score_checkpoint(trainer: TSBM_Spline, path: Path) -> None:
+def load_score_checkpoint(trainer, path: Path) -> None:
     """Load the score network; optimizer and CV checkpoints are not required."""
     state_dict = torch.load(path, map_location=trainer.device, weights_only=True)
     score_model = trainer.accelerator.unwrap_model(trainer.net)
@@ -179,7 +146,7 @@ def load_score_checkpoint(trainer: TSBM_Spline, path: Path) -> None:
         score_model.load_state_dict(get_state_dict(state_dict))
 
 
-def patch_single_cell_metrics(trainer: TSBM_Spline) -> None:
+def patch_single_cell_metrics(trainer) -> None:
     """Use the continuous-time single-cell optimality metric from the paper.
     The generic discrete and continuous cost metric and the single-cell state 
     cost currently expect different kinds of time inputs."""
@@ -268,6 +235,13 @@ def evaluate_experiment(name: str, args: argparse.Namespace) -> pd.DataFrame:
         make_plots = run == args.plot_run
         cfg = make_config(name, args, seed, make_plots)
         trainer = build_trainer(cfg)
+
+        # The plotter must be constructed with its config, but metrics-only runs
+        # should not create trajectory plots.
+        if not make_plots:
+            trainer.plotter.plot_cfg = None
+            trainer.plotter.make_gif = False
+
         patch_single_cell_metrics(trainer)
         load_score_checkpoint(trainer, checkpoint)
 
@@ -328,13 +302,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--output-dir",
         type=Path,
-        default=REPRODUCE_DIR / "outputs",
-    )
-    parser.add_argument(
-        "--single-cell-data-root",
-        type=Path,
-        default=REPRODUCE_DIR / "single_cell_data",
-        help="Directory containing dim2/dim5/dim50/eb_days.npz.",
+        default=REPO_DIR / "outputs",
     )
     args = parser.parse_args()
 

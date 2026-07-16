@@ -2,66 +2,46 @@
 
 defaults:
   - _self_
-  # - launcher: slurm_gpu
   - job
   - model: basic
   - setting: stunnel
-    # - dsbm_gmm_2d
-    # - stunnel_[...]d, vneck_[...]d, gmm_[...]d
-    # - discrete_multi_2d, discrete_single_2d
-    # - single_cell_[...]d
+    # -> dsbm_gmm_2d
+    # -> stunnel_[...]d, vneck_[...]d, gmm_[...]d
+    # -> discrete_multi_2d, discrete_single_2d
+    # -> single_cell_[...]d
   - cond_sampler: spline
-  # - override hydra/launcher: submitit_slurm
+# - launcher: slurm_gpu
+# - override hydra/launcher: submitit_slurm
 
 name: "${setting_name}_${gsb_method}"
 run: 0
 seed: 1
 use_default_wandb_name: False
-wandb_id: null # leave as null for wandb to assign this
+wandb_id: null                          # leave as null for wandb to assign this
 
 ## Logging
-LOGGER: CSV  # Wandb
+LOGGER: CSV                             # CSV, Wandb
 CSV_log_dir: ./
-log_epoch_stride: 20       # every ... training epochs, log the training loss
+log_epoch_stride: 20                    # every ... training epochs, log the training loss
 
 ## Test setting (to compute metrics)
 test_batch_size: 512
-test_epoch_stride: 200     # every ... training epochs, do the plots & compute test metrics
-test_num_steps: 200        # nb of SDE timesteps used at evaluation (take it large)
-log_num_times: ${test_num_steps}         # nb of SDE timesteps to be saved for test loss computation (>1 and <= test_num_steps+1)
+test_epoch_stride: 200                 # every ... training epochs, do the plots & compute test metrics
+test_num_steps: 200                    # nb of SDE timesteps used at evaluation
+log_num_times: ${test_num_steps}       # nb of SDE timesteps to be saved for test loss computation (>1 and <= test_num_steps+1)
 
 ## Plot setting
-plot_npar: 256     # nb of particles to be plotted
-plot_num_times: 20 # nb of SDE timesteps to be used for plot (>1 and <= log_num_times)
+plot_npar: 256                         # nb of particles to be plotted
+plot_num_times: 20                     # nb of SDE timesteps to be used for plot (>1 and <= log_num_times)
 make_gif: True
-plot_boundary: True
 
 ## Paths
 paths:
   experiments_dir_name: experiments
-  data_dir_name: data
 
-## Checkpoints
-save_epoch_stride: 2500  # every ... training epochs, save the score networks, CV networks and optimizers
-checkpoint_dir: './checkpoints/'
-resume_from_checkpoint: False # if True, at least provide the score checkpoint, CV and optimizer ckpts are not necessary
-resume_at_sgd_step: 1  # SGD iteration to resume (apply to both unidirectional and bidirectional settings)
-
-### Checkpoints : unidirectional setting
-resume_at_dir: f  # b or f: training direction to resume
-resume_at_outer_iter: 1    # IMF outer iteration where to resume
-score_checkpoint: null # score network ckpt path
-cv_checkpoint: null # control variate network ckpt path
-optimizer_checkpoint: null # optimizer ckpt path
-
-### Checkpoints : bidirectional setting
-resume_at_stage: pretraining # 'pretraining', 'finetuning' : stage to resume
-score_checkpoint_pretraining: null # score network ckpt path : pretraining
-score_checkpoint_finetuning: null # score network ckpt path : finetuning
-cv_checkpoint_pretraining: null # control variate network ckpt path : pretraining
-cv_checkpoint_finetuning: null # control variate network ckpt path : finetuning
-optimizer_checkpoint_pretraining: null # optimizer ckpt path : pretraining
-optimizer_checkpoint_finetuning: null # optimizer ckpt path : finetuning
+## Checkpoints (specific params are given in conf/setting/)
+checkpoint_dir: checkpoints
+save_epoch_stride: 1000      # every ... training epochs, save the score networks, CV networks and optimizers
 
 ## Device
 device: cuda
@@ -70,47 +50,45 @@ pin_memory: False
 
 ## General SB setting
 T: 2.
-eps_train: 1e-4  # threshold for time boundaries (train)
-eps_test: 1e-4  # threshold for time boundaries (test)
-sigma: 2.0
-gsb_method: 'tsbm' # 'tsbm', 'gsbm'
-share_fb_embedding: True
-use_bidir: False # True -> bidirectional IMF / False -> unidirectional IMF
+eps_train: 1e-4            # threshold for time boundaries (train)
+eps_test: 1e-4             # threshold for time boundaries (test)
+gsb_method: tsbm           # tsbm, gsbm
+share_fb_embedding: True   # use shared f/b head in the score network
+use_bidir: True            # True -> bidirectional IMF (as in SBFlow) / False -> unidirectional IMF (as in DSBM/GSBM)
+                           # -> empirically, the bidirectional training setting is more stable
 
 ## Markovian projection setting
 train_num_steps: 100                # size of SDE discretization
-batch_size: 512                    # batch size of (t,xt)
-num_s_per_t: 16                     # batch size associated to cost times (only active for TSBM)
-loss_param: 'velocity'              # 'velocity', 'denoiser' (empirically, 'velocity' is the most stable)
+batch_size: 512                     # batch size of (t,xt)
+num_s_per_t: 16                     # batch size of (s,xs)|(t,xt) (only active for TSBM)
+loss_param: velocity                # velocity, denoiser (empirically, velocity is the most stable)
 use_control_variate: True           # whether to use control variate (only active for TSBM)
 
-## Unidirectional IMF setting
-outer_iters: 5          # 1 outer iteration = (f,b) or (b,f)
-fb_sequence: [ 'f','b' ] # fixed order of directions
-num_epochs: 2500         # number of training epochs per direction
+## Unidirectional IMF training setting
+outer_iters: 5                         # 1 outer iteration = (f,b) or (b,f)
+fb_sequence: [ 'f','b' ]               # fixed order of directions per outer iteration
+num_epochs: 2500                       # number of training epochs per direction
 first_it_refresh_every: ${num_epochs}  # every ... training epochs, refresh the training couplings (first outer iteration)
-next_it_refresh_every: ${num_epochs}  # every ... training epochs, refresh the training couplings (next outer iterations)
-score_lr: 3e-4                        # learning rate for score network
-cv_lr: 1e-4               # learning rate for control variate network
+next_it_refresh_every: ${num_epochs}   # every ... training epochs, refresh the training couplings (next outer iterations)
+score_lr: 3e-4                         # learning rate for score network
+cv_lr: 1e-4                            # learning rate for control variate network
 
-## Bidirectional IMF setting
+## Bidirectional IMF training setting
 bidir:
-  pretrain_epochs: ${num_epochs} # number of training epochs (pretraining)
-  finetune_epochs: 10000 # number of training epochs (finetuning)
+  pretrain_epochs: ${num_epochs}        # number of training epochs (pretraining)
+  finetune_epochs: 10000                # number of training epochs (finetuning)
   pretrain_refresh_every: ${num_epochs} # every ... training epochs, refresh the training couplings (pretraining)
-  finetune_refresh_every: 250 # every ... training epochs, refresh the training couplings  (finetuning)
-  pretrain_lr: ${score_lr} # learning rate for score network (pretraining)
-  finetune_lr: 3e-5       # learning rate for score network (finetuning)
-  pretrain_cv_lr: ${cv_lr} # learning rate for control variate network (pretraining)
-  finetune_cv_lr: 1e-5     # learning rate for control variate network (finetuning)
-  finetune_start_direction: f # direction to start with at the finetuning stage
+  finetune_refresh_every: 250           # every ... training epochs, refresh the training couplings  (finetuning)
+  pretrain_lr: ${score_lr}              # learning rate for score network (pretraining)
+  finetune_lr: 3e-5                     # learning rate for score network (finetuning)
+  pretrain_cv_lr: ${cv_lr}              # learning rate for control variate network (pretraining)
+  finetune_cv_lr: 1e-5                  # learning rate for control variate network (finetuning)
+  finetune_start_direction: f           # direction to start with at the finetuning stage
 
-## TSBM specific tricks
-use_state_cost_annealing: True          # if True, the TSBM state cost term is annealed at the first outer iteration (unidir) or at the pretraining stage (bidir)
-max_epoch_annealing: 1200           # number of epochs used for annealing (needs to be lower than the number of training epochs)
-factor_state_cost: 0.9            # rescaling factor for the state cost term : this is active even without annealing
-max_t_cost: 0.9                     # whenever t > max_t_cost with dir='f', we use the GSBM regression target
-min_t_cost: 0.1                     # whenever t < min_t_cost with dir='b', we use the GSBM regression target
+## TSBM specific tricks (specific params are given in conf/setting/)
+max_epoch_annealing: 1200               # number of epochs used for annealing (needs to be lower than the number of training epochs)
+max_t_cost: 0.9                         # whenever t > max_t_cost with dir='f', we use the GSBM regression target
+min_t_cost: 0.1                         # whenever t < min_t_cost with dir='b', we use the GSBM regression target
 
 
 

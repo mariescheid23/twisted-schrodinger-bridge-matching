@@ -17,11 +17,11 @@ dataset:
 # cost
 quad_cost:
   attr: 1.                                     # attraction cost
-  ground_truth_available: False                  # ground truth SB is not implemented in this case
-  y_times: [0.4, 1.60]                       # 2 cost times (>0 and <T)
+  ground_truth_available: False                # ground truth SB is not implemented in this case
+  y_times: [0.4, 1.60]                         # 2 cost times (>0 and <T)
   cost_std: 0.05
   y_cfg:                                       # config of observed samples
-    setting: gaussian_or_gmm                    # y_types can only be gmm or gaussian
+    setting: gaussian_or_gmm                   # y_types can only be gmm or gaussian
     y_types: [gaussian, gaussian]
     y_centers: [[-3, 2.5], [5,-7.5]]           # centers of observed samples per cluster
     y_vars: [0.5, 0.5]                         # variance of observed samples per cluster
@@ -35,3 +35,34 @@ plot:
   lim_y_up: 10
   lim_y_down: -10
 
+# Checkpoints
+resume_from_checkpoint: True          # if True, provide at least the score ckpt : CV and optimizer ckpts are not necessary
+resume_at_sgd_step: 1                 # SGD iteration where to resume (apply to both unidirectional and bidirectional settings)
+
+## Checkpoints : unidirectional setting
+resume_at_dir: f                                                         # training direction where to resume : b or f
+resume_at_outer_iter: 5                                                  # IMF outer iteration where to resume (>=1 & <=outer_iters)
+score_checkpoint: checkpoints/discrete_2d/tsbm_discrete_multi_2d.ckpt    # score network ckpt path
+#score_checkpoint: checkpoints/discrete_2d/gsbm_discrete_multi_2d.ckpt   # score network ckpt path
+cv_checkpoint: null                                                      # control variate network ckpt path
+optimizer_checkpoint: null                                               # optimizer ckpt path
+
+## Checkpoints : bidirectional setting
+resume_at_stage: finetuning                                                          # bidirectional stage where to resume : pretraining or finetuning
+score_checkpoint_pretraining: null                                                   # score network ckpt path : pretraining
+score_checkpoint_finetuning: checkpoints/discrete_2d/tsbm_discrete_multi_2d.ckpt     # score network ckpt path : finetuning
+#score_checkpoint_finetuning: checkpoints/discrete_2d/gsbm_discrete_multi_2d.ckpt    # score network ckpt path : finetuning
+cv_checkpoint_pretraining: null                                                      # control variate network ckpt path : pretraining
+cv_checkpoint_finetuning: null                                                       # control variate network ckpt path : finetuning
+optimizer_checkpoint_pretraining: null                                               # optimizer ckpt path : pretraining
+optimizer_checkpoint_finetuning: null                                                # optimizer ckpt path : finetuning
+
+# TSBM specific tricks
+use_state_cost_annealing: False          # if True, the TSBM state cost term is annealed at the first outer iteration (unidir) or at the pretraining stage (bidir)
+factor_state_cost: 1.0                   # rescaling factor for the TSBM state cost term : this is active even without annealing
+
+# Spline fitting
+spline_batch_size: 1024                # training batch size (take it as large as possible)
+
+# General SB params
+sigma: 2.0                 # SB regularization parameter

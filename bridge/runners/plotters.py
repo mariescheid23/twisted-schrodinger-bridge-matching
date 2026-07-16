@@ -1,4 +1,6 @@
 import time
+import os
+import matplotlib.pyplot as plt
 from matplotlib import colormaps as cm
 from matplotlib.patches import Circle, Ellipse
 from PIL import Image
